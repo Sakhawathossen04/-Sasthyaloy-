@@ -45,10 +45,12 @@ class StorageService {
     try {
       if (Platform.isAndroid) {
         final candidatePaths = [
-          '/data/user/0/com.sasthyaloy/files',
-          '/data/data/com.sasthyaloy/files',
           '/data/user/0/com.sasthyaloy.sasthyaloy/files',
           '/data/data/com.sasthyaloy.sasthyaloy/files',
+          '/data/user/0/com.sasthyaloy.app/files',
+          '/data/data/com.sasthyaloy.app/files',
+          '/data/user/0/com.sasthyaloy/files',
+          '/data/data/com.sasthyaloy/files',
         ];
 
         for (final path in candidatePaths) {

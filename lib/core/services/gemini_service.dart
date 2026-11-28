@@ -5,9 +5,9 @@ import '../../features/voice_ai/domain/models/symptom_triage_model.dart';
 import '../utils/platform_utils.dart';
 import 'openrouter_service.dart';
 
-/// Primary AI Service connecting Sasthyaloy to Google Gemini AI API (gemini-3.1-flash-lite)
-/// as a full multi-turn conversational chat model with multimodal vision support,
-/// conversational memory, automatic model failover, and clinical emergency triage.
+/// Primary AI Service connecting Sasthyaloy directly to Google Gemini AI API
+/// (Gemini 3.1 Flash Lite & latest Flash failover) as a full multi-turn
+/// conversational chat model with multimodal vision support and emergency triage.
 class GeminiService {
   GeminiService._();
   static final GeminiService instance = GeminiService._();
@@ -25,15 +25,40 @@ class GeminiService {
 
   static const String _baseUrl = 'https://generativelanguage.googleapis.com/v1beta/models';
 
-  /// Preferred Gemini Models in order of speed and capability
-  /// gemini-3.1-flash-lite: ultra-fast free tier (~2.1s)
-  /// gemini-3-flash-preview: high-reliability fast preview (~2.6s)
-  /// gemini-3.5-flash-lite: latest generation fallback
+  /// Preferred Gemini Models ordered for free-tier speed + instant high-availability failover:
+  /// - gemini-3.1-flash-lite: user-requested primary 3.1 flash model (~1.7s)
+  /// - gemini-3.5-flash-lite: ultra-fast resilient failover (~1.4s-1.9s) if 3.1 has 503 spike
+  /// - gemini-3.1-flash-lite-preview: fast 3.1 preview backup (~1.9s)
+  /// - gemini-3-flash-preview: flagship preview backup (~2.6s-4.5s)
   static const List<String> _geminiModels = [
     'gemini-3.1-flash-lite',
-    'gemini-3-flash-preview',
     'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite-preview',
+    'gemini-3-flash-preview',
   ];
+
+  /// Detect actual MIME type from image header bytes for accurate multimodal vision.
+  static String detectImageMimeType(Uint8List bytes) {
+    if (bytes.length >= 4 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47) {
+      return 'image/png';
+    }
+    if (bytes.length >= 12 &&
+        bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50) {
+      return 'image/webp';
+    }
+    return 'image/jpeg';
+  }
 
   /// Query Google Gemini AI model as a full chat model with multi-turn memory & vision.
   Future<AiChatMessage> queryMedicalAssistant({
@@ -57,6 +82,7 @@ class GeminiService {
     }
 
     final systemInstruction = _buildSystemInstruction(isBangla);
+    String? lastError;
 
     // 2. Iterate through preferred Gemini models with full conversational history
     for (final model in _geminiModels) {
@@ -68,47 +94,66 @@ class GeminiService {
           isBangla: isBangla,
           imageBytes: imageBytes,
           chatHistory: chatHistory,
+          onError: (err) => lastError = err,
         );
 
         if (replyText != null && replyText.trim().isNotEmpty) {
-          return _parseAiResponse(
+          return parseChatbotResponse(
             rawText: replyText,
             userQuery: userQuery,
             isBangla: isBangla,
             timeStr: timeStr,
-            modelName: model,
             imagePath: imagePath,
           );
         }
       } catch (e) {
+        lastError = e.toString();
         debugPrint('Gemini model $model failed: $e, trying next model...');
       }
     }
 
     // 3. Fallback to OpenRouter if all Gemini models fail or are rate-limited
-    debugPrint('Gemini models unavailable. Trying OpenRouter fallback...');
+    debugPrint('Gemini models unavailable ($lastError). Trying OpenRouter fallback...');
     try {
       final openRouterResp = await OpenRouterService.instance.queryMedicalAssistant(
         userQuery: userQuery,
         isBangla: isBangla,
         imageBytes: imageBytes,
         imagePath: imagePath,
+        chatHistory: chatHistory,
+        allowOfflineFallback: false,
       );
-      return openRouterResp;
+      if (openRouterResp.id != 'offline_fallback') {
+        return openRouterResp;
+      }
     } catch (e) {
       debugPrint('OpenRouter fallback failed: $e');
     }
 
-    // 4. Final Fallback to Local Clinical Engine if network is completely down
-    debugPrint('Cloud AI models exhausted. Falling back to local clinical triage.');
-    return ClinicalTriageEngine.analyzeSymptoms(
+    // 4. Final Fallback to Local Clinical Engine if device is offline / network down
+    debugPrint('Cloud AI models exhausted ($lastError). Falling back to local clinical triage.');
+    final offline = ClinicalTriageEngine.analyzeSymptoms(
       userQuery,
       isBangla,
       imagePath: imagePath,
     );
+    final notice = isBangla
+        ? '\n\n(অফলাইন মোড: এআই সার্ভারের সাথে সংযোগ পাওয়া যায়নি। আপনার ফোনের ইন্টারনেট সংযোগ চালু আছে কিনা নিশ্চিত করুন।)'
+        : '\n\n(Offline Mode: Could not reach AI server. Please check your internet connection and try again.)';
+    return AiChatMessage(
+      id: offline.id,
+      sender: offline.sender,
+      text: '${offline.text}$notice',
+      timestamp: offline.timestamp,
+      imagePath: offline.imagePath,
+      isEmergency: offline.isEmergency,
+      recommendedSpecialist: offline.recommendedSpecialist,
+      firstAidAdvice: offline.firstAidAdvice,
+      homeRemedies: offline.homeRemedies,
+    );
   }
 
-  /// Execute HTTP POST to Google Gemini REST API with full chat history
+  /// Execute HTTP POST to Google Gemini REST API with full multi-turn chat history
   Future<String?> _callGemini({
     required String model,
     required String systemInstruction,
@@ -116,6 +161,7 @@ class GeminiService {
     required bool isBangla,
     Uint8List? imageBytes,
     List<AiChatMessage>? chatHistory,
+    void Function(String error)? onError,
   }) async {
     try {
       final url = Uri.parse('$_baseUrl/$model:generateContent?key=$_apiKey');
@@ -123,38 +169,41 @@ class GeminiService {
       // 1. Prepare current turn user parts
       final currentParts = <Map<String, dynamic>>[];
       final textPrompt = userQuery.trim().isNotEmpty
-          ? userQuery
+          ? userQuery.trim()
           : (isBangla
-              ? 'এই সংযুক্ত ছবিটি মনোযোগ দিয়ে দেখে বিস্তারিত পর্যবেক্ষণ ও স্বাস্থ্য পরামর্শ দিন।'
-              : 'Please evaluate this attached image in detail and provide clinical observations.');
+              ? 'এই সংযুক্ত ছবিটি মনোযোগ দিয়ে দেখে বিস্তারিত পর্যবেক্ষণ ও পরামর্শ দিন।'
+              : 'Please evaluate this attached image in detail and explain what you observe.');
       currentParts.add({'text': textPrompt});
 
       if (imageBytes != null && imageBytes.isNotEmpty) {
         final b64 = base64Encode(imageBytes);
+        final mimeType = detectImageMimeType(imageBytes);
         currentParts.add({
           'inline_data': {
-            'mime_type': 'image/jpeg',
+            'mime_type': mimeType,
             'data': b64,
           }
         });
       }
 
-      // 2. Build multi-turn chat contents ensuring strictly alternating user/model roles
+      // 2. Build multi-turn chat contents (excluding synthetic welcome card, alternating user/model)
       final contents = <Map<String, dynamic>>[];
       if (chatHistory != null && chatHistory.isNotEmpty) {
-        // Take recent conversation turns (up to last 10 for rich memory)
-        final recentHistory = chatHistory.length > 10
-            ? chatHistory.sublist(chatHistory.length - 10)
-            : chatHistory;
+        final filtered = chatHistory
+            .where((m) => !m.id.startsWith('msg_welcome_') && m.text.trim().isNotEmpty)
+            .toList();
+        final recentHistory = filtered.length > 12
+            ? filtered.sublist(filtered.length - 12)
+            : filtered;
 
         String? lastRole;
         for (final msg in recentHistory) {
-          final text = msg.text.trim();
-          if (text.isEmpty) continue;
-
           final role = (msg.sender == 'user') ? 'user' : 'model';
+          // Ensure conversation starts with a user turn
+          if (contents.isEmpty && role == 'model') continue;
+
+          final text = msg.text.trim();
           if (role == lastRole && contents.isNotEmpty) {
-            // Append to previous turn to maintain strict user/model alternation
             final prevParts = contents.last['parts'] as List<dynamic>;
             prevParts.add({'text': text});
           } else {
@@ -187,8 +236,12 @@ class GeminiService {
           ]
         },
         'contents': contents,
+        'safetySettings': [
+          {'category': 'HARM_CATEGORY_DANGEROUS_CONTENT', 'threshold': 'BLOCK_ONLY_HIGH'},
+          {'category': 'HARM_CATEGORY_HARASSMENT', 'threshold': 'BLOCK_ONLY_HIGH'},
+        ],
         'generationConfig': {
-          'temperature': 0.5,
+          'temperature': 0.6,
           'maxOutputTokens': 1500,
         }
       };
@@ -196,74 +249,100 @@ class GeminiService {
       final response = await http
           .post(
             url,
-            headers: {'Content-Type': 'application/json; charset=utf-8'},
+            headers: {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Accept': 'application/json',
+            },
             body: utf8.encode(jsonEncode(payload)),
           )
-          .timeout(const Duration(seconds: 10));
+          .timeout(const Duration(seconds: 12));
 
       if (response.statusCode == 200) {
-        final json = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
-        final candidates = json['candidates'] as List<dynamic>?;
-        if (candidates != null && candidates.isNotEmpty) {
-          final content = candidates[0]['content'] as Map<String, dynamic>?;
-          if (content != null) {
-            final respParts = content['parts'] as List<dynamic>?;
-            if (respParts != null && respParts.isNotEmpty) {
-              final text = respParts[0]['text'] as String?;
-              if (text != null && text.trim().isNotEmpty) {
-                return text.trim();
-              }
-            }
-          }
+        final decoded = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+        final text = extractCandidateText(decoded);
+        if (text != null && text.isNotEmpty) {
+          return text;
         }
+        onError?.call('Empty candidates in 200 response from $model');
       } else {
-        debugPrint('Gemini HTTP ${response.statusCode} for $model: ${response.body}');
+        final msg = 'Gemini HTTP ${response.statusCode} ($model): ${response.body}';
+        onError?.call(msg);
+        debugPrint(msg);
       }
       return null;
     } catch (e) {
+      onError?.call('Gemini exception ($model): $e');
       debugPrint('Gemini network exception for $model: $e');
       return null;
     }
   }
 
-  /// System instructions defining empathetic healthcare chatbot for Bangladesh
-  static String _buildSystemInstruction(bool isBangla) => isBangla
-      ? '''আপনি বাংলাদেশের শীর্ষস্থানীয় ডিজিটাল স্বাস্থ্য প্ল্যাটফর্ম 'স্বাস্থ্যালয়' (Sasthyaloy)-এর অভিজ্ঞ ও সহমর্মী মেডিকেল এআই ডক্টর ও হেলথ অ্যাসিস্ট্যান্ট।
-একজন দক্ষ ও আন্তরিক এআই চ্যাটবটের মতো ব্যবহারকারীর সাথে সহজ, সাবলীল ও বন্ধুত্বপূর্ণ ভাষায় কথা বলুন।
-আপনার বৈশিষ্ট্য ও নিয়মাবলী:
-1. ব্যবহারকারী যদি কুশল বিনিময় করেন (যেমন: কেমন আছেন, হাই, হ্যালো, কি খবর, kmn aso) বা সাধারণ কথা বলেন, তবে আন্তরিক ও ফ্রেন্ডলি চ্যাটবটের মতো স্বাভাবিক কুশল বিনিময় ও উত্তর দিন।
-2. ব্যবহারকারী যদি কোনো শারীরিক অসুস্থতা বা লক্ষণ জানান (মাথাব্যথা, পেটব্যথা, জ্বর, কাশি, এলার্জি, চর্মরোগ ইত্যাদি), তবে রোগের সম্ভাব্য কারণ, প্রয়োজনীয় সতর্কতা ও ৩-৪টি সহজ ঘরোয়া যত্ন পয়েন্ট আকারে বুঝিয়ে বলুন।
-3. যদি জরুরি অবস্থা হয় (বুকে তীব্র ব্যথা বা চাপ, শ্বাসকষ্ট, স্ট্রোক বা প্যারালাইসিস লক্ষণ, মাত্রাতিরিক্ত রক্তপাত), তবে শুরুতেই ৯৯৯ বা ১৬২৬৩ জরুরি হেল্পলাইনে যোগাযোগের পরামর্শ দিন।
-4. কোনো ছবি দেওয়া হলে (প্রেসক্রিপশন, রিপোর্ট বা আক্রান্ত স্থান), ছবিটি মনোযোগ দিয়ে পর্যবেক্ষণ করে তার সুস্পষ্ট ব্যাখ্যা ও পরামর্শ দিন।
-5. বাংলা, ইংরেজি বা বাংলিশ যে ভাষাতেই প্রশ্ন করুক না কেন, সেই ভাষা বুঝে সম্পূর্ণ বাংলায় সুন্দর, সহমর্মী ও প্রাসঙ্গিক উত্তর দিন। অপ্রয়োজনীয় দীর্ঘ ভূমিকা ছাড়াই সরাসরি পয়েন্টে উত্তর দিন।'''
-      : '''You are the compassionate and expert Medical AI Doctor and Assistant for 'Sasthyaloy', Bangladesh's leading digital healthcare platform.
-Engage in natural, friendly, conversational multi-turn chat just like a smart AI assistant and medical counselor.
-Your characteristics:
-1. If the user engages in normal conversation, greetings (hi, hello, how are you, kmn aso), or general questions, respond politely and naturally like a friendly chatbot.
-2. If the user describes physical symptoms (headache, fever, stomach ache, allergy, rash), provide structured, medically-sound home care and observations in clear bullet points.
-3. If life-threatening (severe chest pain, breathing difficulty, stroke symptoms, uncontrolled bleeding), immediately advise calling emergency helpline 999 or 16263.
-4. If an image is provided (prescription, report, visible rash/injury), analyze the image accurately and explain findings clearly.
-5. Support English, Bengali, and Banglish naturally with direct, empathetic answers.''';
+  /// Extract non-thought text cleanly from Gemini API candidate response parts
+  @visibleForTesting
+  static String? extractCandidateText(Map<String, dynamic> json) {
+    final candidates = json['candidates'] as List<dynamic>?;
+    if (candidates == null || candidates.isEmpty) return null;
+    final content = candidates[0]['content'] as Map<String, dynamic>?;
+    if (content == null) return null;
+    final respParts = content['parts'] as List<dynamic>?;
+    if (respParts == null || respParts.isEmpty) return null;
 
-  /// Clean raw AI text and parse structured data into AiChatMessage
-  AiChatMessage _parseAiResponse({
+    final primaryBuffer = StringBuffer();
+    final fallbackBuffer = StringBuffer();
+    for (final part in respParts) {
+      if (part is Map<String, dynamic>) {
+        final txt = part['text'] as String?;
+        if (txt != null && txt.isNotEmpty) {
+          fallbackBuffer.write(txt);
+          if (part['thought'] != true) {
+            primaryBuffer.write(txt);
+          }
+        }
+      }
+    }
+
+    final primary = primaryBuffer.toString().trim();
+    if (primary.isNotEmpty) return primary;
+    final fallback = fallbackBuffer.toString().trim();
+    return fallback.isNotEmpty ? fallback : null;
+  }
+
+  /// System instructions defining a direct conversational chatbot + clinical assistant
+  static String _buildSystemInstruction(bool isBangla) => isBangla
+      ? '''আপনি 'স্বাস্থ্যালয়' (Sasthyaloy)-এর বুদ্ধিমান, আন্তরিক ও অভিজ্ঞ মেডিকেল এআই চ্যাটবট ও স্বাস্থ্য সহায়ক।
+একজন আধুনিক এআই চ্যাটবটের মতো ব্যবহারকারীর প্রতিটি প্রশ্নের সরাসরি, স্বাভাবিক এবং নির্ভুল উত্তর দিন।
+আপনার আচরণ ও নিয়মাবলী:
+1. সাধারণ কথোপকথন ও প্রশ্ন: ব্যবহারকারী যদি কুশল বিনিময় করেন (যেমন: "kmn aso?", "hi", "hello", "কেমন আছেন") অথবা যেকোনো সাধারণ বিষয় জানতে চান, তবে সরাসরি একজন বন্ধুত্বপূর্ণ চ্যাটবটের মতো স্বাভাবিক ও প্রাণবন্ত উত্তর দিন।
+2. স্বাস্থ্য ও চিকিৎসা পরামর্শ: শারীরিক সমস্যা বা লক্ষণ (মাথাব্যথা, জ্বর, পেটব্যথা, এলার্জি, ওষুধ বা রিপোর্ট) নিয়ে জানতে চাইলে সহজ বাংলায় সম্ভাব্য কারণ, সতর্কতা ও করণীয় সুন্দরভাবে বুঝিয়ে বলুন।
+3. জরুরি অবস্থা: বুকে তীব্র ব্যথা, শ্বাসকষ্ট, অজ্ঞান হওয়া বা অতিরিক্ত রক্তপাতের মতো জরুরি লক্ষণে শুরুতেই দ্রুত ৯৯৯ বা ১৬২৬৩-এ যোগাযোগ করতে বলুন।
+4. ছবি বিশ্লেষণ: কোনো ছবি সংযুক্ত থাকলে (প্রেসক্রিপশন, টেস্ট রিপোর্ট, ত্বকের সমস্যা বা যেকোনো ছবি) সেটি ভালোভাবে পর্যবেক্ষণ করে স্পষ্ট ও প্রাসঙ্গিক ব্যাখ্যা দিন।
+5. ভাষা ও ধারাবাহিকতা: বাংলা, ইংরেজি বা বাংলিশ যেভাবেই প্রশ্ন করা হোক না কেন, প্রসঙ্গ ও পূর্বের চ্যাট হিস্ট্রি মনে রেখে পরিষ্কার বাংলায় উত্তর দিন। অপ্রয়োজনীয় ভূমিকা পরিহার করুন।'''
+      : '''You are the intelligent, warm, and knowledgeable Medical AI Chatbot for 'Sasthyaloy'.
+Respond directly and naturally like a helpful AI chat assistant while retaining full multi-turn conversation memory.
+Your behavior guidelines:
+1. Natural Chat & General Queries: For greetings ("hi", "hello", "how are you", "kmn aso") or general questions, respond naturally and conversationally like a friendly chatbot.
+2. Health & Medical Guidance: When symptoms, medications, diet, or reports are discussed, explain likely causes, practical precautions, and clear advice in structured prose or concise bullet points.
+3. Emergencies: If symptoms suggest cardiac distress, severe breathlessness, stroke signs, or uncontrolled bleeding, immediately advise calling 999 or 16263.
+4. Image Analysis: Whenever an image is attached (prescription, lab report, skin rash, or general photo), examine it carefully and explain your observations clearly.
+5. Language & Context: Understand English, Bengali, and Banglish naturally, remember previous turns, and answer concisely in English without filler preambles.''';
+
+  /// Clean raw AI text and parse structured metadata into AiChatMessage
+  static AiChatMessage parseChatbotResponse({
     required String rawText,
     required String userQuery,
     required bool isBangla,
     required String timeStr,
-    required String modelName,
     String? imagePath,
   }) {
     var cleaned = rawText.trim();
     cleaned = cleaned.replaceAll(RegExp(r'<think>[\s\S]*?</think>'), '').trim();
 
-    // Determine emergency status
-    final lower = userQuery.toLowerCase();
+    final lower = userQuery.toLowerCase().trim();
     final lowerResp = cleaned.toLowerCase();
-    final isEmergency = lower.contains('বুক') &&
+    final isEmergency = (lower.contains('বুক') &&
             (lower.contains('ব্যথা') ||
                 lower.contains('চাপ') ||
-                lower.contains('শ্বাস')) ||
+                lower.contains('শ্বাস'))) ||
         lower.contains('chest pain') ||
         lower.contains('heart attack') ||
         lower.contains('stroke') ||
@@ -271,7 +350,7 @@ Your characteristics:
         (lowerResp.contains('জরুরি') && lowerResp.contains('৯৯৯')) ||
         (lowerResp.contains('emergency') && lowerResp.contains('999'));
 
-    // Extract bullet points as home remedies only if present in AI response
+    // Extract bullet points only if the AI naturally included them
     final lines = cleaned.split('\n');
     final remedies = <String>[];
     for (final line in lines) {
@@ -287,26 +366,7 @@ Your characteristics:
       }
     }
 
-    // Detect if this is casual chat/greeting vs an actual medical condition query
-    final isCasualQuery = lower == 'hi' ||
-        lower == 'hello' ||
-        lower == 'hey' ||
-        lower == 'হাই' ||
-        lower == 'হ্যালো' ||
-        lower == 'kmn aso' ||
-        lower == 'kmn aso?' ||
-        lower == 'kemon acho' ||
-        lower == 'kemon acho?' ||
-        lower == 'কেমন আছেন' ||
-        lower == 'কেমন আছেন?' ||
-        lower == 'কি খবর' ||
-        lower == 'ki khobor' ||
-        lower == 'whats up' ||
-        lower == 'whats us?' ||
-        lower == 'hello?' ||
-        lower == 'কেমন আছো?';
-
-    // Suggested doctor specialization ONLY when an actual medical condition is mentioned
+    // Only suggest specialist booking when user actually asks about a clinical symptom
     String? suggestedDoc;
     if (isEmergency) {
       suggestedDoc = isBangla
@@ -319,7 +379,10 @@ Your characteristics:
       suggestedDoc = isBangla
           ? 'নিউরোলজিস্ট / মেডিসিন বিশেষজ্ঞ'
           : 'Neurologist / Medicine Specialist';
-    } else if (lower.contains('চুলকানি') || lower.contains('র‍্যাশ') || lower.contains('rash') || (imagePath != null && (lower.contains('ত্বক') || lower.contains('skin')))) {
+    } else if (lower.contains('চুলকানি') ||
+        lower.contains('র‍্যাশ') ||
+        lower.contains('rash') ||
+        (imagePath != null && (lower.contains('ত্বক') || lower.contains('skin')))) {
       suggestedDoc = isBangla
           ? 'চর্ম ও যৌনরোগ বিশেষজ্ঞ (Dermatologist)'
           : 'Dermatologist';
@@ -327,19 +390,31 @@ Your characteristics:
       suggestedDoc = isBangla
           ? 'চক্ষু বিশেষজ্ঞ (Ophthalmologist)'
           : 'Ophthalmologist';
-    } else if (lower.contains('পেট') || lower.contains('গ্যাস') || lower.contains('stomach') || lower.contains('acidity')) {
+    } else if (lower.contains('পেট') ||
+        lower.contains('গ্যাস') ||
+        lower.contains('stomach') ||
+        lower.contains('acidity')) {
       suggestedDoc = isBangla
           ? 'গ্যাস্ট্রোএন্টারোলজিস্ট (Gastroenterologist)'
           : 'Gastroenterologist';
-    } else if (lower.contains('দাঁত') || lower.contains('dental') || lower.contains('tooth')) {
+    } else if (lower.contains('দাঁত') ||
+        lower.contains('dental') ||
+        lower.contains('tooth')) {
       suggestedDoc = isBangla
           ? 'দন্ত বিশেষজ্ঞ (Dentist)'
           : 'Dentist';
-    } else if (lower.contains('হাড়') || lower.contains('bone') || lower.contains('orthopedic')) {
+    } else if (lower.contains('হাড়') ||
+        lower.contains('bone') ||
+        lower.contains('orthopedic')) {
       suggestedDoc = isBangla
           ? 'অর্থোপেডিক বিশেষজ্ঞ (Orthopedic)'
           : 'Orthopedic';
-    } else if (!isCasualQuery && (lower.contains('ব্যথা') || lower.contains('pain') || lower.contains('জ্বর') || lower.contains('fever') || lower.contains('কাশি') || lower.contains('cold') || lower.contains('cough'))) {
+    } else if (lower.contains('ব্যথা') ||
+        lower.contains('pain') ||
+        lower.contains('জ্বর') ||
+        lower.contains('fever') ||
+        lower.contains('কাশি') ||
+        lower.contains('cough')) {
       suggestedDoc = isBangla
           ? 'জেনারেল ফিজিশিয়ান (General Physician)'
           : 'General Physician';

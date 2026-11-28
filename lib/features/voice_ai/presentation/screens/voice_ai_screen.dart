@@ -8,12 +8,12 @@ import '../../../../core/constants/app_colors.dart';
 import '../../../../core/localization/app_locale_controller.dart';
 import '../../../../core/services/emergency_call_service.dart';
 import '../../../../core/services/gemini_service.dart';
-import '../../../../core/services/openrouter_service.dart';
 import '../../../../core/services/speech_service.dart';
 import '../../../../core/services/storage_service.dart';
 import '../../../../core/services/symptom_correction_service.dart';
 import '../../../../core/services/tts_service.dart';
 import '../../../../core/utils/platform_utils.dart';
+import 'package:permission_handler/permission_handler.dart';
 import '../../../doctors/presentation/screens/speciality_search_screen.dart';
 import '../../domain/models/symptom_triage_model.dart';
 
@@ -56,8 +56,13 @@ class _VoiceAiScreenState extends State<VoiceAiScreen>
     )..repeat(reverse: true);
 
     SpeechService.instance.isListeningNotifier.addListener(_onSpeechListeningChanged);
+    AppLocaleController.instance.addListener(_onLocaleChanged);
 
     _initializeChatSession();
+  }
+
+  void _onLocaleChanged() {
+    if (mounted) setState(() {});
   }
 
   void _onSpeechListeningChanged() {
@@ -148,6 +153,7 @@ class _VoiceAiScreenState extends State<VoiceAiScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     SpeechService.instance.isListeningNotifier.removeListener(_onSpeechListeningChanged);
+    AppLocaleController.instance.removeListener(_onLocaleChanged);
     TtsService.instance.stop();
     SpeechService.instance.stopListening();
     _waveController.dispose();
@@ -170,6 +176,7 @@ class _VoiceAiScreenState extends State<VoiceAiScreen>
 
   /// Handles incoming user query (either typed or spoken, with optional attached image)
   Future<void> _handleUserQuery([String? manualQuery]) async {
+    if (_isAnalyzing) return;
     final queryText = (manualQuery ?? _textController.text).trim();
     final hasImage = _attachedImageBytes != null || _attachedImageFile != null;
 
@@ -293,6 +300,7 @@ class _VoiceAiScreenState extends State<VoiceAiScreen>
         if (!mounted) return;
         setState(() {
           _textController.text = recognizedWords;
+          _textController.selection = TextSelection.collapsed(offset: recognizedWords.length);
         });
 
         // When speech recognition finishes, auto-correct and paste into text box for user confirmation
@@ -300,6 +308,7 @@ class _VoiceAiScreenState extends State<VoiceAiScreen>
           final corrected = SymptomCorrectionService.instance.correctSymptomText(recognizedWords, isBn);
           setState(() {
             _textController.text = corrected;
+            _textController.selection = TextSelection.collapsed(offset: corrected.length);
           });
         }
       },
@@ -311,6 +320,7 @@ class _VoiceAiScreenState extends State<VoiceAiScreen>
   }
 
   void _showMicPermissionDialog(bool isBn) {
+    final canOpenSettings = SpeechService.instance.lastPermissionPermanentlyDenied;
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -327,11 +337,22 @@ class _VoiceAiScreenState extends State<VoiceAiScreen>
         ),
         content: Text(
           isBn
-              ? 'ভয়েস ইনপুটের জন্য আপনার ডিভাইসে মাইক্রোফোন ব্যবহারের অনুমতি প্রয়োজন। অনুগ্রহ করে অ্যাপ সেটিংসে গিয়ে মাইক্রোফোন অনুমতি চালু করুন অথবা টেক্সট বক্সে লিখে জানান।'
-              : 'Microphone permission is required for voice recognition. Please enable microphone access in device settings or type in the text box.',
+              ? 'ভয়েস ইনপুটের জন্য আপনার ডিভাইসে মাইক্রোফোন ব্যবহারের অনুমতি প্রয়োজন। অনুগ্রহ করে অনুমতি দিন অথবা অ্যাপ সেটিংস থেকে মাইক্রোফোন চালু করুন।'
+              : 'Microphone permission is required for voice recognition. Please allow access or enable microphone permission in app settings.',
           style: const TextStyle(fontSize: 13, height: 1.4),
         ),
         actions: [
+          if (canOpenSettings)
+            TextButton(
+              onPressed: () {
+                Navigator.pop(ctx);
+                openAppSettings();
+              },
+              child: Text(
+                isBn ? 'সেটিংস খুলুন' : 'Open Settings',
+                style: const TextStyle(fontWeight: FontWeight.bold, color: AppColors.brandCyan),
+              ),
+            ),
           TextButton(
             onPressed: () => Navigator.pop(ctx),
             child: Text(isBn ? 'ঠিক আছে' : 'OK', style: const TextStyle(fontWeight: FontWeight.bold)),
@@ -442,6 +463,19 @@ class _VoiceAiScreenState extends State<VoiceAiScreen>
       }
     } catch (e) {
       debugPrint('Error picking image: $e');
+      if (mounted) {
+        final isBn = AppLocaleController.instance.isBangla;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: AppColors.sosRed,
+            content: Text(
+              isBn
+                  ? 'ছবি নির্বাচন করা যায়নি। অনুগ্রহ করে ক্যামেরা/গ্যালারি অনুমতি দিন।'
+                  : 'Unable to pick image. Please grant camera/gallery permission.',
+            ),
+          ),
+        );
+      }
     }
   }
 

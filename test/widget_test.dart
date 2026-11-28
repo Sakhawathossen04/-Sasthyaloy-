@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sasthyaloy/core/constants/app_strings.dart';
 import 'package:sasthyaloy/core/services/storage_service.dart';
@@ -324,7 +325,60 @@ void main() {
     final headakeEngResult = ClinicalTriageEngine.analyzeSymptoms('i have headake', false);
     expect(headakeEngResult.isEmergency, false);
     expect(headakeEngResult.recommendedSpecialist?.contains('Neurologist') ?? false, true);
+  });
 
+  test('Sasthyaloy Gemini chatbot parsing, thought filtering & MIME detection test', () {
+    // 1. Filters out internal thought parts and reads real Bengali answer
+    final fakeApiJson = {
+      'candidates': [
+        {
+          'content': {
+            'parts': [
+              {'text': 'Thinking process: user greeted me...', 'thought': true},
+              {'text': 'আমি ভালো আছি, ধন্যবাদ! আপনি কেমন আছেন?'},
+            ]
+          }
+        }
+      ]
+    };
+    final extracted = GeminiService.extractCandidateText(fakeApiJson);
+    expect(extracted, 'আমি ভালো আছি, ধন্যবাদ! আপনি কেমন আছেন?');
+
+    // 2. Casual greeting chatbot reply should NOT inject dummy doctor booking or dummy remedies
+    final casualMsg = GeminiService.parseChatbotResponse(
+      rawText: 'আমি ভালো আছি! আপনার শরীর কেমন?',
+      userQuery: 'kmn aso?',
+      isBangla: true,
+      timeStr: '19:30',
+    );
+    expect(casualMsg.isEmergency, false);
+    expect(casualMsg.recommendedSpecialist, null);
+    expect(casualMsg.homeRemedies.isEmpty, true);
+
+    // 3. Symptom query should still recommend specialist & parse bullet points
+    final symptomMsg = GeminiService.parseChatbotResponse(
+      rawText: 'মাথাব্যথার জন্য:\n- পর্যাপ্ত পানি পান করুন\n- বিশ্রাম নিন',
+      userQuery: 'আমার মাথা ব্যথা করছে',
+      isBangla: true,
+      timeStr: '19:31',
+    );
+    expect(symptomMsg.recommendedSpecialist?.contains('নিউরোলজিস্ট') ?? false, true);
+    expect(symptomMsg.homeRemedies.length, 2);
+
+    // 4. Multimodal image MIME detection
+    final pngHeader = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A]);
+    final jpgHeader = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0]);
+    expect(GeminiService.detectImageMimeType(pngHeader), 'image/png');
+    expect(GeminiService.detectImageMimeType(jpgHeader), 'image/jpeg');
+
+    // 5. SymptomCorrectionService does NOT corrupt normal sentences containing 'like' or 'jor'
+    final normalSentence = SymptomCorrectionService.instance
+        .correctSymptomText('This is a major question like diet tips', false);
+    expect(normalSentence.contains('major'), true);
+    expect(normalSentence.contains('like'), true);
+  });
+
+  test('Sasthyaloy clinical triage greeting & image test', () {
     // 2. Greeting should return polite welcome
     final greetingResult = ClinicalTriageEngine.analyzeSymptoms('hi', true);
     expect(greetingResult.text.contains('স্বাগতম'), true);

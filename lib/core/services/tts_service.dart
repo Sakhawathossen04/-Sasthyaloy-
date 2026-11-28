@@ -95,9 +95,19 @@ class TtsService {
       currentMessageIdNotifier.value = messageId;
       isPlayingNotifier.value = true;
 
-      // Select locale based on app language
-      final langCode = isBangla ? 'bn-BD' : 'en-US';
-      await _flutterTts?.setLanguage(langCode);
+      // Select locale based on app language, gracefully matching installed Android TTS voices
+      final candidates = isBangla ? ['bn-BD', 'bn-IN', 'bn'] : ['en-US', 'en-GB', 'en'];
+      String selectedLocale = candidates.first;
+      for (final lang in candidates) {
+        try {
+          final avail = await _flutterTts?.isLanguageAvailable(lang);
+          if (avail == true || avail == 1) {
+            selectedLocale = lang;
+            break;
+          }
+        } catch (_) {}
+      }
+      await _flutterTts?.setLanguage(selectedLocale);
       await _flutterTts?.speak(cleanText);
     } catch (e) {
       debugPrint('TtsService speak exception: $e');

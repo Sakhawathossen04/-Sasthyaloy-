@@ -11,6 +11,7 @@ class SpeechService {
 
   SpeechToText? _speech;
   bool _isInitialized = false;
+  bool lastPermissionPermanentlyDenied = false;
 
   final ValueNotifier<bool> isListeningNotifier = ValueNotifier<bool>(false);
   final ValueNotifier<String> recognizedWordsNotifier = ValueNotifier<String>('');
@@ -28,10 +29,12 @@ class SpeechService {
 
     try {
       // 1. Explicitly verify & request runtime microphone permission
+      lastPermissionPermanentlyDenied = false;
       final micStatus = await Permission.microphone.status;
       if (!micStatus.isGranted) {
         final reqResult = await Permission.microphone.request();
         if (!reqResult.isGranted) {
+          lastPermissionPermanentlyDenied = reqResult.isPermanentlyDenied;
           debugPrint('SpeechService: Microphone permission denied by user.');
           return false;
         }

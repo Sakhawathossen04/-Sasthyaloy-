@@ -3,9 +3,10 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../../features/voice_ai/domain/models/symptom_triage_model.dart';
 import '../utils/platform_utils.dart';
+import 'gemini_service.dart';
 
-/// Service connecting Sasthyaloy AI to OpenRouter's free AI models
-/// with multimodal vision support, failover, and local clinical fallback.
+/// Secondary AI Fallback Service connecting Sasthyaloy AI to OpenRouter's free models
+/// with multi-turn conversation memory, multimodal vision support, and fast failover.
 class OpenRouterService {
   OpenRouterService._();
   static final OpenRouterService instance = OpenRouterService._();
@@ -25,25 +26,22 @@ class OpenRouterService {
   static const List<String> _visionModels = [
     'nvidia/nemotron-3.5-super-vl:free',
     'openrouter/free',
-    'inclusionai/ling-3.2-flash:free',
-    'thinkingmachines/inkling-2-small:free',
   ];
 
   /// Preferred Free Text AI Models on OpenRouter
   static const List<String> _textModels = [
     'openrouter/free',
     'nvidia/nemotron-3.5-lightning:free',
-    'baidu/ernie-5.5-flash-preview:free',
-    'inclusionai/ling-3.2-flash:free',
-    'thinkingmachines/inkling-2-small:free',
   ];
 
-  /// Query OpenRouter AI model for clinical advice.
+  /// Query OpenRouter AI model for conversational chatbot & clinical guidance.
   Future<AiChatMessage> queryMedicalAssistant({
     required String userQuery,
     required bool isBangla,
     Uint8List? imageBytes,
     String? imagePath,
+    List<AiChatMessage>? chatHistory,
+    bool allowOfflineFallback = true,
   }) async {
     final now = DateTime.now();
     final timeStr =
@@ -59,44 +57,51 @@ class OpenRouterService {
     }
 
     final systemPrompt = isBangla
-        ? '''আপনি বাংলাদেশের শীর্ষস্থানীয় ডিজিটাল স্বাস্থ্য প্ল্যাটফর্ম 'স্বাস্থ্যালয়' (Sasthyaloy)-এর অভিজ্ঞ ও সহমর্মী মেডিকেল এআই অ্যাসিস্ট্যান্ট।
-ব্যবহারকারী তার শারীরিক লক্ষণ বা সমস্যা আপনাকে জানাচ্ছেন।
-আপনার দায়িত্ব:
-1. সম্পূর্ণ বাংলায় স্পষ্ট, সহানুভূতিশীল ও চিকিৎসাবিজ্ঞানসম্মত প্রাথমিক পরামর্শ দিন।
-2. ইউজার যে নির্দিষ্ট সমস্যার কথা বলেছেন (যেমন: মাথাব্যথা, পেটব্যথা, এলার্জি, চোখের সমস্যা), ঠিক সেই সমস্যারই উত্তর দিন। মাথাব্যথার উত্তরে কখনোই জ্বর বা অন্য অপ্রাসঙ্গিক ফ্লুর কথা বলবেন না।
-3. যদি জরুরি অবস্থা হয় (বুকে তীব্র ব্যথা, শ্বাসকষ্ট, স্ট্রোক বা প্যারালাইসিস লক্ষণ, মাত্রাতিরিক্ত রক্তপাত), তবে শুরুতেই ৯৯৯ বা ১৬২৬৩-এ জরুরি যোগাযোগের পরামর্শ দিন।
-4. ঘরোয়া প্রাথমিক যত্ন, খাবারের সতর্কতা এবং নিরাপদ পরামর্শ ৩-৪টি বুলেট পয়েন্টে দিন।
-5. কোন বিশেষজ্ঞ ডাক্তারের পরামর্শ নেওয়া উচিত তা স্পষ্টভাবে উল্লেখ করুন (যেমন: নিউরোলজিস্ট, হৃদরোগ বিশেষজ্ঞ, গ্যাস্ট্রোএন্টারোলজিস্ট, চর্মরোগ বিশেষজ্ঞ ইত্যাদি)।
-6. উত্তরটি সরাসরি শুরু করুন। কোন ইন্টারনাল থিংকিং বা ইংরেজিতে ভূমিকা লিখবেন না।'''
-        : '''You are the compassionate and professional Medical AI Assistant for 'Sasthyaloy', Bangladesh's leading digital healthcare platform.
-The user is describing their symptoms.
-Your responsibilities:
-1. Respond clearly, empathetically, and accurately in English.
-2. Directly address the exact symptom mentioned (e.g. headache, abdominal pain, skin rash). Do not confuse headache with flu or fever.
-3. If life-threatening (chest pain, shortness of breath, stroke signs, severe trauma), immediately advise calling emergency helpline 999 or 16263.
-4. Provide structured home remedies, lifestyle/diet care, and safety guidance in 3-4 bullet points.
-5. Mention which specialist doctor they should consult (e.g. Neurologist, Cardiologist, General Physician, Gastroenterologist, Dermatologist).
-6. Start your response directly without internal thinking or meta commentary.''';
+        ? '''আপনি 'স্বাস্থ্যালয়' (Sasthyaloy)-এর অভিজ্ঞ ও সহমর্মী মেডিকেল এআই চ্যাটবট।
+একজন আধুনিক এআই চ্যাটবটের মতো ব্যবহারকারীর যেকোনো প্রশ্নের (সাধারণ কথোপকথন, শারীরিক লক্ষণ, প্রেসক্রিপশন বা ছবি) সহজ, স্পষ্ট ও বন্ধুত্বপূর্ণ বাংলায় সরাসরি উত্তর দিন। জরুরি লক্ষণে দ্রুত ৯৯৯ বা ১৬২৬৩-এ কল করার পরামর্শ দিন।'''
+        : '''You are the compassionate and expert Medical AI Chatbot for 'Sasthyaloy'.
+Respond directly, warmly, and accurately like a helpful AI chat assistant for normal conversation, health questions, and clinical images. Advise calling 999 or 16263 immediately in life-threatening emergencies.''';
 
-    // Prepare multimodal user prompt if image is attached
-    dynamic userContent;
+    final messagesPayload = <Map<String, dynamic>>[
+      {'role': 'system', 'content': systemPrompt},
+    ];
+
+    // Append recent multi-turn history (skipping synthetic welcome prompt)
+    if (chatHistory != null && chatHistory.isNotEmpty) {
+      final filtered = chatHistory
+          .where((m) => !m.id.startsWith('msg_welcome_') && m.text.trim().isNotEmpty)
+          .toList();
+      final recent = filtered.length > 8 ? filtered.sublist(filtered.length - 8) : filtered;
+      for (final msg in recent) {
+        final role = msg.sender == 'user' ? 'user' : 'assistant';
+        if (messagesPayload.length == 1 && role == 'assistant') continue;
+        messagesPayload.add({'role': role, 'content': msg.text.trim()});
+      }
+    }
+
+    // Prepare multimodal or text user prompt
     final hasImage = imageBytes != null && imageBytes.isNotEmpty;
+    final textDesc = userQuery.trim().isNotEmpty
+        ? userQuery.trim()
+        : (isBangla
+            ? 'এই সংযুক্ত ছবিটি দেখে পর্যবেক্ষণ ও প্রাথমিক পরামর্শ দিন।'
+            : 'Please evaluate this attached image and provide clear observations.');
+
     if (hasImage) {
       final base64Image = base64Encode(imageBytes);
-      final textDesc = userQuery.trim().isNotEmpty
-          ? userQuery
-          : (isBangla
-              ? 'এই শারীরিক লক্ষণের ছবিটি দেখে ক্লিনিক্যাল ট্রায়াজিং ও প্রাথমিক পরামর্শ দিন।'
-              : 'Please evaluate this symptom image and provide clinical guidance.');
-      userContent = [
-        {'type': 'text', 'text': textDesc},
-        {
-          'type': 'image_url',
-          'image_url': {'url': 'data:image/jpeg;base64,$base64Image'},
-        },
-      ];
+      final mimeType = GeminiService.detectImageMimeType(imageBytes);
+      messagesPayload.add({
+        'role': 'user',
+        'content': [
+          {'type': 'text', 'text': textDesc},
+          {
+            'type': 'image_url',
+            'image_url': {'url': 'data:$mimeType;base64,$base64Image'},
+          },
+        ],
+      });
     } else {
-      userContent = userQuery;
+      messagesPayload.add({'role': 'user', 'content': textDesc});
     }
 
     final modelsToTry = hasImage ? _visionModels : _textModels;
@@ -106,23 +111,30 @@ Your responsibilities:
       try {
         final replyText = await _callOpenRouter(
           model: model,
-          systemPrompt: systemPrompt,
-          userPrompt: userContent,
+          messages: messagesPayload,
         );
 
         if (replyText != null && replyText.trim().isNotEmpty) {
-          return _parseAiResponse(
-            rawText: replyText,
+          return GeminiService.parseChatbotResponse(
+            rawText: _cleanThinkingText(replyText),
             userQuery: userQuery,
             isBangla: isBangla,
             timeStr: timeStr,
-            modelName: model,
             imagePath: imagePath,
           );
         }
       } catch (e) {
         debugPrint('OpenRouter model $model failed: $e, trying next fallback...');
       }
+    }
+
+    if (!allowOfflineFallback) {
+      return AiChatMessage(
+        id: 'offline_fallback',
+        sender: 'ai',
+        text: '',
+        timestamp: timeStr,
+      );
     }
 
     // 3. Fallback to Local Clinical Engine if network or free models are exhausted
@@ -137,8 +149,7 @@ Your responsibilities:
   /// Execute HTTP POST to OpenRouter using http package
   Future<String?> _callOpenRouter({
     required String model,
-    required String systemPrompt,
-    required dynamic userPrompt,
+    required List<Map<String, dynamic>> messages,
   }) async {
     try {
       final headers = {
@@ -150,11 +161,8 @@ Your responsibilities:
 
       final bodyMap = {
         'model': model,
-        'messages': [
-          {'role': 'system', 'content': systemPrompt},
-          {'role': 'user', 'content': userPrompt},
-        ],
-        'max_tokens': 1500,
+        'messages': messages,
+        'max_tokens': 1200,
         'temperature': 0.6,
       };
 
@@ -164,10 +172,11 @@ Your responsibilities:
             headers: headers,
             body: utf8.encode(jsonEncode(bodyMap)),
           )
-          .timeout(const Duration(seconds: 35));
+          .timeout(const Duration(seconds: 12));
 
       if (response.statusCode == 200) {
-        final json = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+        final decodedBody = utf8.decode(response.bodyBytes).trim();
+        final json = jsonDecode(decodedBody) as Map<String, dynamic>;
         final choices = json['choices'] as List<dynamic>?;
         if (choices != null && choices.isNotEmpty) {
           final msg = choices[0]['message'] as Map<String, dynamic>?;
@@ -192,121 +201,17 @@ Your responsibilities:
     }
   }
 
-  /// Clean raw AI text and parse structured data into AiChatMessage
-  AiChatMessage _parseAiResponse({
-    required String rawText,
-    required String userQuery,
-    required bool isBangla,
-    required String timeStr,
-    required String modelName,
-    String? imagePath,
-  }) {
-    var cleaned = _cleanThinkingText(rawText);
-
-    // Determine emergency status
-    final lower = userQuery.toLowerCase();
-    final lowerResp = cleaned.toLowerCase();
-    final isEmergency = lower.contains('বুক') &&
-            (lower.contains('ব্যথা') ||
-                lower.contains('চাপ') ||
-                lower.contains('শ্বাস')) ||
-        lower.contains('chest pain') ||
-        lower.contains('heart attack') ||
-        lower.contains('stroke') ||
-        lower.contains('অজ্ঞান') ||
-        (lowerResp.contains('জরুরি') && lowerResp.contains('৯৯৯')) ||
-        (lowerResp.contains('emergency') && lowerResp.contains('999'));
-
-    // Extract bullet points as home remedies
-    final lines = cleaned.split('\n');
-    final remedies = <String>[];
-    for (final line in lines) {
-      final trimmed = line.trim();
-      if (trimmed.startsWith('- ') ||
-          trimmed.startsWith('* ') ||
-          trimmed.startsWith('• ') ||
-          RegExp(r'^\d+\.').hasMatch(trimmed)) {
-        var item = trimmed.replaceFirst(RegExp(r'^[-*•\d.]+\s*'), '').trim();
-        if (item.isNotEmpty && item.length < 130 && remedies.length < 4) {
-          remedies.add(item.replaceAll(RegExp(r'\*\*'), ''));
-        }
-      }
-    }
-
-    // Default remedies if none parsed
-    if (remedies.isEmpty) {
-      if (isBangla) {
-        remedies.addAll([
-          'পর্যাপ্ত পরিমাণে বিশুদ্ধ পানি পান করুন ও বিশ্রাম নিন',
-          'শারীরিক লক্ষণ বৃদ্ধি পেলে দ্রুত নিবন্ধিত চিকিৎসকের পরামর্শ নিন',
-        ]);
-      } else {
-        remedies.addAll([
-          'Stay hydrated with clean fluids and take adequate rest',
-          'Consult a registered physician if symptoms persist or worsen',
-        ]);
-      }
-    }
-
-    // Suggested doctor specialization
-    String suggestedDoc;
-    if (isEmergency) {
-      suggestedDoc = isBangla
-          ? 'হৃদরোগ / ইমার্জেন্সি বিশেষজ্ঞ'
-          : 'Cardiologist / Emergency Specialist';
-    } else if (lower.contains('মাথা') ||
-        lower.contains('headache') ||
-        lower.contains('headake') ||
-        lower.contains('migraine')) {
-      suggestedDoc = isBangla
-          ? 'নিউরোলজিস্ট / মেডিসিন বিশেষজ্ঞ'
-          : 'Neurologist / Medicine Specialist';
-    } else if (lower.contains('চুলকানি') || lower.contains('র‍্যাশ') || imagePath != null) {
-      suggestedDoc = isBangla
-          ? 'চর্ম ও যৌনরোগ বিশেষজ্ঞ (Dermatologist)'
-          : 'Dermatologist';
-    } else if (lower.contains('চোখ') || lower.contains('eye')) {
-      suggestedDoc = isBangla
-          ? 'চক্ষু বিশেষজ্ঞ (Ophthalmologist)'
-          : 'Ophthalmologist';
-    } else if (lower.contains('পেট') || lower.contains('গ্যাস') || lower.contains('stomach')) {
-      suggestedDoc = isBangla
-          ? 'গ্যাস্ট্রোএন্টারোলজিস্ট (Gastroenterologist)'
-          : 'Gastroenterologist';
-    } else {
-      suggestedDoc = isBangla
-          ? 'জেনারেল ফিজিশিয়ান (General Physician)'
-          : 'General Physician';
-    }
-
-    return AiChatMessage(
-      id: 'ai_${DateTime.now().millisecondsSinceEpoch}',
-      sender: 'ai',
-      text: cleaned,
-      timestamp: timeStr,
-      isEmergency: isEmergency,
-      recommendedSpecialist: suggestedDoc,
-      firstAidAdvice: isEmergency
-          ? (isBangla
-              ? '১. রোগীকে শান্ত ও আরামদায়ক অবস্থায় বসিয়ে দিন।\n২. অতি দ্রুত ৯৯৯ অথবা ১৬২৬৩ জরুরি হেল্পলাইনে কল করুন।'
-              : '1. Keep patient in a calm and rested posture.\n2. Immediately contact 999 or 16263 emergency helpline.')
-          : null,
-      homeRemedies: remedies,
-    );
-  }
-
   String _cleanThinkingText(String text) {
     var cleaned = text.trim();
-    // Remove <think>...</think>
     cleaned = cleaned.replaceAll(RegExp(r'<think>[\s\S]*?</think>'), '').trim();
-    // Remove preamble thought sentences if any
-    if (cleaned.contains("Here's a thinking process:") || cleaned.startsWith("Thinking Process:")) {
-      final parts = cleaned.split(RegExp(r"\n\s*\n"));
+    if (cleaned.contains("Here's a thinking process:") ||
+        cleaned.startsWith('Thinking Process:')) {
+      final parts = cleaned.split(RegExp(r'\n\s*\n'));
       final nonThinking = parts.where((p) =>
           !p.startsWith("Here's a thinking") &&
-          !p.startsWith("Thinking Process:") &&
-          !p.toLowerCase().contains("analyze user input") &&
-          !p.toLowerCase().contains("analyze the request"));
+          !p.startsWith('Thinking Process:') &&
+          !p.toLowerCase().contains('analyze user input') &&
+          !p.toLowerCase().contains('analyze the request'));
       if (nonThinking.isNotEmpty) {
         cleaned = nonThinking.join('\n\n').trim();
       }

@@ -1,10 +1,9 @@
-/// Service dedicated to cleaning, normalizing, and correcting user speech-to-text
-/// input for medical queries before sending to the AI model.
+/// Service dedicated to cleaning, normalizing, and correcting short spoken voice-to-text
+/// symptom fragments without mangling normal conversational or multi-word chatbot queries.
 class SymptomCorrectionService {
   SymptomCorrectionService._();
   static final SymptomCorrectionService instance = SymptomCorrectionService._();
 
-  /// Dictionary of symptom keyword corrections & expansions
   static final Map<String, String> _bengaliCorrections = {
     'বুকে ব্যথা': 'আমার বুকে চাপ ও ব্যথা অনুভূত হচ্ছে',
     'বুকে বেথা': 'আমার বুকে চাপ ও তীব্র ব্যথা হচ্ছে',
@@ -46,7 +45,6 @@ class SymptomCorrectionService {
     'kashi': 'আমার খুসখুসে কাশি ও সর্দি হচ্ছে',
     'kash': 'আমার শুকনো কাশি ও গলায় ব্যথা',
     'shash kosto': 'আমার শ্বাসকষ্ট ও বুক ভার লাগছে',
-    'vomit': 'আমার বমি বমি ভাব ও দুর্বলতা লাগছে',
     'patla paikhana': 'আমার বারবার পাতলা পায়খানা ও ডায়রিয়ার মতো লক্ষণ হচ্ছে',
     'chulkani': 'আমার শরীরে চুলকানি ও লালচে দাগ দেখা দিচ্ছে',
     'bp high': 'আমার প্রেসার বেড়ে গেছে ও মাথা ভার লাগছে',
@@ -63,83 +61,83 @@ class SymptomCorrectionService {
     'stomach ache': 'I am suffering from severe stomach ache and cramps',
     'stomac ache': 'I am suffering from severe stomach ache and cramps',
     'acidity': 'I have acid reflux and heartburn after meals',
-    'gas': 'I am having stomach gas and bloating',
     'fever': 'I have a high fever and body chills',
     'fevar': 'I have a high fever and body chills',
     'cold cough': 'I have a persistent cough and sore throat',
-    'cough': 'I have dry cough and throat irritation',
     'shortness of breath': 'I am experiencing shortness of breath and difficulty breathing',
     'breathless': 'I feel breathless and tight in the chest',
-    'vomiting': 'I am feeling nauseous and vomiting repeatedly',
-    'vomit': 'I am feeling nauseous and vomiting repeatedly',
     'loose motion': 'I have diarrhea and dehydration symptoms',
     'diahrea': 'I have diarrhea and dehydration symptoms',
     'diarrhea': 'I have diarrhea and dehydration symptoms',
     'diarhea': 'I have diarrhea and dehydration symptoms',
     'high pressure': 'My blood pressure feels elevated with dizziness',
     'skin rash': 'I have an allergic skin rash and itching',
-    'rash': 'I have an allergic skin rash and itching',
-    'itching': 'I have severe skin itching and irritation',
     'eye pain': 'I have acute eye pain and irritation',
   };
 
-  /// Clean, correct, and format raw voice transcription text.
-  /// Returns a refined, clinically clear query sentence.
+  static bool _containsWholePhrase(String text, String phrase) {
+    final pattern = RegExp(
+      '(^|\\s)${RegExp.escape(phrase)}(\$|\\s|[?!.,])',
+      caseSensitive: false,
+    );
+    return pattern.hasMatch(text);
+  }
+
+  /// Clean vocal filler hesitations and normalize short phonetic symptom inputs.
+  /// Leaves full multi-word chatbot questions intact.
   String correctSymptomText(String rawText, bool isBangla) {
     var text = rawText.trim();
     if (text.isEmpty) return text;
 
-    // 1. Remove filler words
-    final fillerWords = ['um', 'uh', 'hmm', 'মানে', 'ইয়ে', 'like', 'actually'];
-    for (final filler in fillerWords) {
-      text = text.replaceAll(RegExp('\\b$filler\\b', caseSensitive: false), ' ');
+    // 1. Remove only genuine spoken hesitation fillers (preserve real words like 'like', 'মানে')
+    const speechFillers = ['um', 'uh', 'hmm', 'ইয়ে'];
+    for (final filler in speechFillers) {
+      text = text.replaceAll(
+        RegExp('(^|\\s)${RegExp.escape(filler)}(\$|\\s)', caseSensitive: false),
+        ' ',
+      );
     }
     text = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (text.isEmpty) return text;
 
     final lower = text.toLowerCase();
 
-    // 2. Check phonetic Banglish matches
+    // 2. Expand short phonetic Banglish phrases only when whole phrase matches & query is short
     for (final entry in _phoneticBanglish.entries) {
-      if (lower.contains(entry.key)) {
+      if (lower.length <= entry.key.length + 10 &&
+          _containsWholePhrase(lower, entry.key)) {
         return entry.value;
       }
     }
 
-    // 3. Check language-specific correction dictionaries
+    // 3. Expand short bare-symptom phrases cleanly; preserve detailed user questions intact
     if (isBangla) {
       for (final entry in _bengaliCorrections.entries) {
-        if (text.contains(entry.key)) {
-          // If query is short, expand into full clinical sentence
-          if (text.length <= entry.key.length + 8) {
-            return entry.value;
-          }
+        if (text.length <= entry.key.length + 6 &&
+            _containsWholePhrase(text, entry.key)) {
+          return entry.value;
         }
       }
-      // Also check English queries typed while in Bengali mode
       for (final entry in _englishCorrections.entries) {
-        if (lower.contains(entry.key)) {
-          if (lower.length <= entry.key.length + 15) {
-            return entry.value;
-          }
+        if (lower.length <= entry.key.length + 10 &&
+            _containsWholePhrase(lower, entry.key)) {
+          return entry.value;
         }
       }
     } else {
       for (final entry in _englishCorrections.entries) {
-        if (lower.contains(entry.key)) {
-          if (lower.length <= entry.key.length + 10) {
-            return entry.value;
-          }
+        if (lower.length <= entry.key.length + 10 &&
+            _containsWholePhrase(lower, entry.key)) {
+          return entry.value;
         }
       }
     }
 
-    // 4. Fallback: Clean capitalization and punctuation
+    // 4. Clean trailing separator punctuation
     if (text.isNotEmpty) {
-      // Capitalize first letter if English
       if (!isBangla) {
         text = text[0].toUpperCase() + text.substring(1);
       }
-      // Ensure it doesn't end with awkward comma or dash
       text = text.replaceAll(RegExp(r'[, -]+$'), '');
     }
 
