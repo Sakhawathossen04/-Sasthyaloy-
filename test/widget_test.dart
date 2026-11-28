@@ -2,11 +2,15 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sasthyaloy/core/constants/app_strings.dart';
 import 'package:sasthyaloy/core/services/storage_service.dart';
+import 'package:sasthyaloy/core/utils/security_utils.dart';
 import 'package:sasthyaloy/features/doctors/domain/models/doctor_model.dart';
 import 'package:sasthyaloy/features/appointments/domain/models/appointment_model.dart';
 import 'package:sasthyaloy/features/auth/domain/controllers/auth_controller.dart';
 import 'package:sasthyaloy/features/auth/domain/models/user_profile_model.dart';
+import 'package:sasthyaloy/features/auth/presentation/screens/phone_auth_screen.dart';
+import 'package:sasthyaloy/features/auth/presentation/screens/forgot_password_screen.dart';
 import 'package:sasthyaloy/features/my_health/domain/controllers/health_record_controller.dart';
+import 'package:sasthyaloy/features/my_health/domain/models/health_record_model.dart';
 import 'package:sasthyaloy/features/voice_ai/domain/models/symptom_triage_model.dart';
 import 'package:sasthyaloy/features/teleconsultation/domain/models/payment_model.dart';
 import 'package:sasthyaloy/features/teleconsultation/presentation/screens/payment_checkout_screen.dart';
@@ -97,8 +101,159 @@ void main() {
 
   test('Sasthyaloy health records & vitals test', () {
     final controller = HealthRecordController.instance;
-    expect(controller.labReportsNotifier.value.isNotEmpty, true);
+    controller.addVitalSign(
+      const VitalSignRecord(
+        id: 'vt_test',
+        systolicBp: 122,
+        diastolicBp: 82,
+        bloodGlucose: 5.5,
+        heartRate: 75,
+        spO2: 99,
+        temperature: 98.4,
+        weightKg: 68.0,
+        recordedDate: 'Today',
+        recordedTime: '09:00 AM',
+        notes: 'Normal',
+      ),
+    );
     expect(controller.vitalsNotifier.value.isNotEmpty, true);
+  });
+
+  test('Multi-user account registration, isolation & OTP password recovery test', () async {
+    StorageService.clearAllForTesting();
+    final auth = AuthController.instance;
+    auth.signOut();
+
+    // 1. Account number is strictly required (invalid/blank numbers rejected)
+    expect(SecurityUtils.normalizeBdPhone('01712345678'), '+8801712345678');
+    expect(SecurityUtils.normalizeBdPhone('12345'), '');
+    final badReg = await auth.registerAccount(
+      rawPhone: 'invalid-phone',
+      password: 'password123',
+      fullName: 'Test User',
+    );
+    expect(badReg.success, false);
+
+    // 2. Register User A directly without 2-step OTP
+    final regA = await auth.registerAccount(
+      rawPhone: '01711111111',
+      password: 'userAPass1',
+      fullName: 'User Alpha',
+    );
+    expect(regA.success, true);
+    expect(auth.currentUser.phone, '+8801711111111');
+
+    // Add isolated data for User A (vitals, appointment, family member, chat history)
+    HealthRecordController.instance.addVitalSign(
+      const VitalSignRecord(
+        id: 'vt_alpha',
+        systolicBp: 138,
+        diastolicBp: 88,
+        bloodGlucose: 6.2,
+        heartRate: 80,
+        spO2: 98,
+        temperature: 98.6,
+        weightKg: 70.0,
+        recordedDate: 'Today',
+        recordedTime: '10:00 AM',
+        notes: 'Alpha BP reading',
+      ),
+    );
+    AppointmentStore.instance.addAppointment(
+      const AppointmentModel(
+        id: 'apt_alpha',
+        doctorId: 'doc_1',
+        doctorNameBn: 'ডা. আলফা',
+        doctorNameEn: 'Dr. Alpha',
+        specialityBn: 'কার্ডিওলজি',
+        specialityEn: 'Cardiology',
+        date: 'Today',
+        time: '11:00 AM',
+        hospitalBn: 'স্কয়ার',
+        hospitalEn: 'Square',
+        fee: 800,
+        isVideo: true,
+        statusBn: 'নিশ্চিতকৃত',
+        statusEn: 'Confirmed',
+        serialNumber: '#A-1',
+      ),
+    );
+    await StorageService.saveChatSession(
+      const ChatSessionModel(
+        id: 'chat_alpha_1',
+        title: 'Alpha Private Chat',
+        createdAt: '2026-11-29T00:00:00Z',
+        updatedAt: '2026-11-29T00:00:00Z',
+        messages: [
+          AiChatMessage(id: 'm1', sender: 'user', text: 'Alpha symptom', timestamp: '10:00'),
+        ],
+      ),
+    );
+
+    // 3. Sign out User A and Register User B -> must have completely clean separate database
+    auth.signOut();
+    expect(auth.isLoggedIn, false);
+
+    final regB = await auth.registerAccount(
+      rawPhone: '01822222222',
+      password: 'userBPass1',
+      fullName: 'User Beta',
+    );
+    expect(regB.success, true);
+    expect(auth.currentUser.phone, '+8801822222222');
+    expect(HealthRecordController.instance.vitalsNotifier.value.isEmpty, true);
+    expect(AppointmentStore.instance.appointments.value.isEmpty, true);
+    expect(StorageService.getChatSessions().isEmpty, true);
+
+    // 4. Forgot Password + Auto-OTP + Cross-Check + New Password DB Update for User A
+    auth.signOut();
+
+    final unknownOtpReq = await auth.requestPasswordResetOtp('01999999999');
+    expect(unknownOtpReq.success, false);
+
+    final otpReq = await auth.requestPasswordResetOtp('01711111111');
+    expect(otpReq.success, true);
+    expect(otpReq.dispatchedOtp?.length, 6);
+
+    final wrongOtpVerify = await auth.verifyPasswordResetOtp(
+      rawPhone: '01711111111',
+      enteredOtp: otpReq.dispatchedOtp == '000000' ? '111111' : '000000',
+    );
+    expect(wrongOtpVerify.success, false);
+
+    final rightOtpVerify = await auth.verifyPasswordResetOtp(
+      rawPhone: '01711111111',
+      enteredOtp: otpReq.dispatchedOtp!,
+    );
+    expect(rightOtpVerify.success, true);
+
+    final resetRes = await auth.resetPasswordWithVerifiedOtp(
+      rawPhone: '01711111111',
+      newPassword: 'newAlphaPass99',
+    );
+    expect(resetRes.success, true);
+
+    // Old password fails; new password logs in & restores ALL User A data intact!
+    final oldPassLogin = await auth.loginWithPassword(
+      rawPhone: '01711111111',
+      password: 'userAPass1',
+    );
+    expect(oldPassLogin.success, false);
+
+    final newPassLogin = await auth.loginWithPassword(
+      rawPhone: '01711111111',
+      password: 'newAlphaPass99',
+    );
+    expect(newPassLogin.success, true);
+    expect(auth.currentUser.nameEn, 'User Alpha');
+    expect(HealthRecordController.instance.vitalsNotifier.value.any((v) => v.id == 'vt_alpha'), true);
+    expect(AppointmentStore.instance.appointments.value.any((a) => a.id == 'apt_alpha'), true);
+    expect(StorageService.getChatSessions().any((c) => c.id == 'chat_alpha_1'), true);
+
+    const authWidget = PhoneAuthScreen();
+    const forgotWidget = ForgotPasswordScreen();
+    expect(authWidget.initialIsSignUp, false);
+    expect(forgotWidget.initialPhone, null);
   });
 
   test('Sasthyaloy voice AI clinical triage test', () {

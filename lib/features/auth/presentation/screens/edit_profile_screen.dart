@@ -352,6 +352,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       addressEn: _addressEnController.text.trim(),
       avatarId: _selectedAvatarId,
       customImagePath: _customImagePath,
+      clearCustomImage: _customImagePath == null,
     );
 
     ScaffoldMessenger.of(context).showSnackBar(
@@ -472,13 +473,14 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
             ),
             const SizedBox(height: 14),
 
-            // Phone Number
+            // Account Phone Number (locked if already bound to account ID)
             _buildTextField(
               controller: _phoneController,
-              label: isBn ? 'মোবাইল নম্বর' : 'Phone Number',
+              label: isBn ? 'মোবাইল নম্বর (অ্যাকাউন্ট আইডি)' : 'Mobile Number (Account ID)',
               hint: '+880 1712-345678',
               icon: Icons.phone_android_outlined,
               keyboardType: TextInputType.phone,
+              readOnly: AuthController.instance.currentUser.phone.isNotEmpty,
             ),
             const SizedBox(height: 14),
 
@@ -591,11 +593,13 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     required IconData icon,
     TextInputType keyboardType = TextInputType.text,
     int maxLines = 1,
+    bool readOnly = false,
   }) {
     return TextField(
       controller: controller,
       keyboardType: keyboardType,
       maxLines: maxLines,
+      readOnly: readOnly,
       decoration: InputDecoration(
         labelText: label,
         hintText: hint,

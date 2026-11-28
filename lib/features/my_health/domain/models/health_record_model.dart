@@ -12,6 +12,22 @@ class TestParameter {
     required this.referenceRange,
     required this.isAbnormal,
   });
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'result': result,
+        'unit': unit,
+        'referenceRange': referenceRange,
+        'isAbnormal': isAbnormal,
+      };
+
+  factory TestParameter.fromJson(Map<String, dynamic> json) => TestParameter(
+        name: json['name'] as String? ?? '',
+        result: json['result'] as String? ?? '',
+        unit: json['unit'] as String? ?? '',
+        referenceRange: json['referenceRange'] as String? ?? '',
+        isAbnormal: json['isAbnormal'] as bool? ?? false,
+      );
 }
 
 class LabReport {
@@ -65,6 +81,43 @@ class LabReport {
       isDownloaded: isDownloaded ?? this.isDownloaded,
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'testNameBn': testNameBn,
+        'testNameEn': testNameEn,
+        'categoryBn': categoryBn,
+        'categoryEn': categoryEn,
+        'hospitalBn': hospitalBn,
+        'hospitalEn': hospitalEn,
+        'date': date,
+        'referringDoctorBn': referringDoctorBn,
+        'referringDoctorEn': referringDoctorEn,
+        'status': status,
+        'parameters': parameters.map((p) => p.toJson()).toList(),
+        'fileSize': fileSize,
+        'isDownloaded': isDownloaded,
+      };
+
+  factory LabReport.fromJson(Map<String, dynamic> json) => LabReport(
+        id: json['id'] as String? ?? '',
+        testNameBn: json['testNameBn'] as String? ?? '',
+        testNameEn: json['testNameEn'] as String? ?? '',
+        categoryBn: json['categoryBn'] as String? ?? '',
+        categoryEn: json['categoryEn'] as String? ?? '',
+        hospitalBn: json['hospitalBn'] as String? ?? '',
+        hospitalEn: json['hospitalEn'] as String? ?? '',
+        date: json['date'] as String? ?? '',
+        referringDoctorBn: json['referringDoctorBn'] as String? ?? '',
+        referringDoctorEn: json['referringDoctorEn'] as String? ?? '',
+        status: json['status'] as String? ?? 'Normal',
+        parameters: (json['parameters'] as List<dynamic>?)
+                ?.map((e) => TestParameter.fromJson(Map<String, dynamic>.from(e as Map)))
+                .toList() ??
+            const [],
+        fileSize: json['fileSize'] as String? ?? '1.0 MB',
+        isDownloaded: json['isDownloaded'] as bool? ?? false,
+      );
 }
 
 class VitalSignRecord {
@@ -93,6 +146,34 @@ class VitalSignRecord {
     required this.recordedTime,
     required this.notes,
   });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'systolicBp': systolicBp,
+        'diastolicBp': diastolicBp,
+        'bloodGlucose': bloodGlucose,
+        'heartRate': heartRate,
+        'spO2': spO2,
+        'temperature': temperature,
+        'weightKg': weightKg,
+        'recordedDate': recordedDate,
+        'recordedTime': recordedTime,
+        'notes': notes,
+      };
+
+  factory VitalSignRecord.fromJson(Map<String, dynamic> json) => VitalSignRecord(
+        id: json['id'] as String? ?? '',
+        systolicBp: (json['systolicBp'] as num?)?.toInt() ?? 0,
+        diastolicBp: (json['diastolicBp'] as num?)?.toInt() ?? 0,
+        bloodGlucose: (json['bloodGlucose'] as num?)?.toDouble() ?? 0.0,
+        heartRate: (json['heartRate'] as num?)?.toInt() ?? 0,
+        spO2: (json['spO2'] as num?)?.toInt() ?? 0,
+        temperature: (json['temperature'] as num?)?.toDouble() ?? 0.0,
+        weightKg: (json['weightKg'] as num?)?.toDouble() ?? 0.0,
+        recordedDate: json['recordedDate'] as String? ?? '',
+        recordedTime: json['recordedTime'] as String? ?? '',
+        notes: json['notes'] as String? ?? '',
+      );
 }
 
 class PrescribedMedicine {
@@ -113,6 +194,27 @@ class PrescribedMedicine {
     required this.duration,
     required this.beforeMeal,
   });
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'generic': generic,
+        'dosage': dosage,
+        'instructionBn': instructionBn,
+        'instructionEn': instructionEn,
+        'duration': duration,
+        'beforeMeal': beforeMeal,
+      };
+
+  factory PrescribedMedicine.fromJson(Map<String, dynamic> json) =>
+      PrescribedMedicine(
+        name: json['name'] as String? ?? '',
+        generic: json['generic'] as String? ?? '',
+        dosage: json['dosage'] as String? ?? '',
+        instructionBn: json['instructionBn'] as String? ?? '',
+        instructionEn: json['instructionEn'] as String? ?? '',
+        duration: json['duration'] as String? ?? '',
+        beforeMeal: json['beforeMeal'] as bool? ?? false,
+      );
 }
 
 class PrescriptionRecord {
@@ -143,4 +245,38 @@ class PrescriptionRecord {
     required this.adviceBn,
     required this.adviceEn,
   });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'doctorNameBn': doctorNameBn,
+        'doctorNameEn': doctorNameEn,
+        'degrees': degrees,
+        'hospitalBn': hospitalBn,
+        'hospitalEn': hospitalEn,
+        'date': date,
+        'diagnosisBn': diagnosisBn,
+        'diagnosisEn': diagnosisEn,
+        'medicines': medicines.map((m) => m.toJson()).toList(),
+        'adviceBn': adviceBn,
+        'adviceEn': adviceEn,
+      };
+
+  factory PrescriptionRecord.fromJson(Map<String, dynamic> json) =>
+      PrescriptionRecord(
+        id: json['id'] as String? ?? '',
+        doctorNameBn: json['doctorNameBn'] as String? ?? '',
+        doctorNameEn: json['doctorNameEn'] as String? ?? '',
+        degrees: json['degrees'] as String? ?? '',
+        hospitalBn: json['hospitalBn'] as String? ?? '',
+        hospitalEn: json['hospitalEn'] as String? ?? '',
+        date: json['date'] as String? ?? '',
+        diagnosisBn: json['diagnosisBn'] as String? ?? '',
+        diagnosisEn: json['diagnosisEn'] as String? ?? '',
+        medicines: (json['medicines'] as List<dynamic>?)
+                ?.map((e) => PrescribedMedicine.fromJson(Map<String, dynamic>.from(e as Map)))
+                .toList() ??
+            const [],
+        adviceBn: json['adviceBn'] as String? ?? '',
+        adviceEn: json['adviceEn'] as String? ?? '',
+      );
 }

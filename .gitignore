@@ -48,4 +48,6 @@ coverage/
 # Environment files
 .env
 *.env
+__pycache__/
+backend/database/runtime_db.json
 

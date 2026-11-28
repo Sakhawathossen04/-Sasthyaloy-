@@ -4,6 +4,8 @@ import '../../../../core/constants/app_colors.dart';
 import '../../../../core/constants/app_strings.dart';
 import '../../../../core/localization/app_locale_controller.dart';
 import '../../../../core/services/storage_service.dart';
+import '../../../auth/domain/controllers/auth_controller.dart';
+import '../../../auth/presentation/screens/phone_auth_screen.dart';
 import '../../../navigation/presentation/screens/main_shell_screen.dart';
 import 'language_selection_screen.dart';
 
@@ -38,13 +40,22 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
 
     _animController.forward();
 
-    // Auto navigate after splash animation
+    // Auto navigate after splash animation:
+    // - Logged-in user goes straight to Home (skipping repeated setup/login)
+    // - Previously onboarded signed-out user goes straight to Login/SignUp
+    // - Fresh install goes through Language -> Location -> Intro Slides -> SignUp/Login
     _navigationTimer = Timer(const Duration(milliseconds: 2000), () {
       if (mounted) {
+        final isLoggedIn = AuthController.instance.isLoggedIn;
         final hasCompleted = StorageService.hasCompletedOnboarding();
-        final targetScreen = hasCompleted
-            ? const MainShellScreen()
-            : const LanguageSelectionScreen();
+        final Widget targetScreen;
+        if (isLoggedIn) {
+          targetScreen = const MainShellScreen();
+        } else if (hasCompleted) {
+          targetScreen = const PhoneAuthScreen();
+        } else {
+          targetScreen = const LanguageSelectionScreen();
+        }
 
         Navigator.of(context).pushReplacement(
           MaterialPageRoute(builder: (_) => targetScreen),

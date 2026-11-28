@@ -1,6 +1,9 @@
 require('dotenv').config();
 const express = require('express');
 const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
 const { Server } = require('socket.io');
 const cors = require('cors');
 const helmet = require('helmet');
@@ -23,7 +26,54 @@ app.use(cors());
 app.use(express.json());
 app.use(morgan('combined'));
 
-// In-Memory Store & Database Mock Bridge
+// Multi-User Persistent File-Backed Database
+const DB_FILE = path.join(__dirname, '..', 'database', 'runtime_db.json');
+
+function loadUsersStore() {
+  try {
+    if (fs.existsSync(DB_FILE)) {
+      return JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+    }
+  } catch (e) {
+    console.warn('Could not read runtime_db.json:', e.message);
+  }
+  return { accounts: {}, userBuckets: {}, otpChallenges: {} };
+}
+
+function saveUsersStore(store) {
+  try {
+    fs.writeFileSync(DB_FILE, JSON.stringify(store, null, 2), 'utf8');
+  } catch (e) {
+    console.warn('Could not persist runtime_db.json:', e.message);
+  }
+}
+
+function normalizeBdPhone(raw = '') {
+  const digits = String(raw).replace(/[^0-9]/g, '');
+  let sub = '';
+  if (digits.startsWith('880') && digits.length === 13) sub = digits.slice(3);
+  else if (digits.startsWith('01') && digits.length === 11) sub = digits.slice(1);
+  else if (digits.startsWith('1') && digits.length === 10) sub = digits;
+  if (!/^1[3-9][0-9]{8}$/.test(sub)) return '';
+  return '+880' + sub;
+}
+
+function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
+  const digest = crypto.createHash('sha256').update(`sasthyaloy:pwd:${salt}:${password}`).digest('hex');
+  return `v1:${salt}:${digest}`;
+}
+
+function verifyPassword(password, stored = '') {
+  const parts = String(stored).split(':');
+  if (parts.length !== 3 || parts[0] !== 'v1') return false;
+  return hashPassword(password, parts[1]) === stored;
+}
+
+function hashOtp(phone, otp, nonce) {
+  return crypto.createHash('sha256').update(`sasthyaloy:otp:${phone}:${nonce}:${otp}`).digest('hex');
+}
+
+// In-Memory Directory + File-Backed Multi-User Accounts
 const DB = {
   doctors: [
     {
@@ -75,41 +125,146 @@ app.get('/health', (req, res) => {
   });
 });
 
-// 1. Auth: Request OTP
-app.post('/api/v1/auth/request-otp', (req, res) => {
-  const { phoneNumber } = req.body;
-  if (!phoneNumber) {
-    return res.status(400).json({ error: 'Phone number is required' });
+// 1A. Auth: Single-Step Register (Phone Number Strictly Required, No 2FA)
+app.post('/api/v1/auth/register', (req, res) => {
+  const { phoneNumber, fullName, password, bloodGroup = 'B+' } = req.body;
+  const phone = normalizeBdPhone(phoneNumber);
+  if (!phone) {
+    return res.status(400).json({ error: 'Valid 11-digit BD mobile number is required' });
+  }
+  if (!fullName || !password || String(password).length < 6) {
+    return res.status(400).json({ error: 'Full name and password (min 6 chars) are required' });
   }
 
-  // Generate 6 digit OTP (Demo: fixed to 123456 or random)
-  const otp = '123456';
-  return res.json({
+  const store = loadUsersStore();
+  if (store.accounts[phone]) {
+    return res.status(409).json({ error: 'Account already exists with this mobile number' });
+  }
+
+  const userId = 'PT-' + (10000 + Math.floor(Math.random() * 89999));
+  const account = {
+    id: userId,
+    phoneNumber: phone,
+    fullName: String(fullName).trim(),
+    bloodGroup,
+    passwordHash: hashPassword(password),
+    createdAt: new Date().toISOString()
+  };
+
+  store.accounts[phone] = account;
+  store.userBuckets[phone] = { appointments: [], labReports: [], vitals: [], prescriptions: [], chatSessions: [] };
+  saveUsersStore(store);
+
+  return res.status(201).json({
     success: true,
-    message: 'OTP sent successfully to ' + phoneNumber,
-    expiresInSeconds: 300,
-    demoOtp: otp
+    token: 'jwt-sasthyaloy-' + phone + '-' + Date.now(),
+    user: { id: userId, phoneNumber: phone, fullName: account.fullName, bloodGroup }
   });
 });
 
-// 2. Auth: Verify OTP
-app.post('/api/v1/auth/verify-otp', (req, res) => {
-  const { phoneNumber, otp } = req.body;
-  if (otp !== '123456') {
-    return res.status(401).json({ error: 'Invalid or expired OTP' });
+// 1B. Auth: Direct Login with Phone + Password (No 2FA)
+app.post('/api/v1/auth/login', (req, res) => {
+  const { phoneNumber, password } = req.body;
+  const phone = normalizeBdPhone(phoneNumber);
+  if (!phone || !password) {
+    return res.status(400).json({ error: 'Phone number and password are required' });
+  }
+
+  const store = loadUsersStore();
+  const account = store.accounts[phone];
+  if (!account || !verifyPassword(password, account.passwordHash)) {
+    return res.status(401).json({ error: 'Invalid mobile number or password' });
   }
 
   return res.json({
     success: true,
-    token: 'jwt-sasthyaloy-session-' + Date.now(),
-    user: {
-      id: 'u1111111-1111-1111-1111-111111111111',
-      phoneNumber,
-      fullName: 'মো. সাখাওয়াত হোসেন (Md. Sakhawat Hossen)',
-      role: 'PATIENT',
-      preferredLanguage: 'bn'
-    }
+    token: 'jwt-sasthyaloy-' + phone + '-' + Date.now(),
+    user: { id: account.id, phoneNumber: phone, fullName: account.fullName, bloodGroup: account.bloodGroup },
+    bucket: store.userBuckets[phone] || { appointments: [], labReports: [], vitals: [], prescriptions: [], chatSessions: [] }
   });
+});
+
+// 2A. Forgot Password Recovery: Dispatch Dynamic 6-Digit OTP
+app.post('/api/v1/auth/forgot-password/request-otp', (req, res) => {
+  const { phoneNumber, otp: clientOtp } = req.body;
+  const phone = normalizeBdPhone(phoneNumber);
+  const store = loadUsersStore();
+  if (!phone || !store.accounts[phone]) {
+    return res.status(404).json({ error: 'No registered account found for this phone number' });
+  }
+
+  const otp = clientOtp && /^[0-9]{6}$/.test(clientOtp)
+    ? clientOtp
+    : String(crypto.randomInt(100000, 1000000));
+  const nonce = crypto.randomBytes(16).toString('hex');
+
+  store.otpChallenges[phone] = {
+    otpHash: hashOtp(phone, otp, nonce),
+    nonce,
+    expiresAt: Date.now() + 3 * 60 * 1000,
+    attemptsRemaining: 5,
+    verified: false
+  };
+  saveUsersStore(store);
+
+  return res.json({
+    success: true,
+    message: 'Reset OTP generated for ' + phone,
+    expiresInSeconds: 180
+  });
+});
+
+// 2B. Forgot Password Recovery: Cross-Check OTP
+app.post('/api/v1/auth/forgot-password/verify-otp', (req, res) => {
+  const { phoneNumber, otp } = req.body;
+  const phone = normalizeBdPhone(phoneNumber);
+  const store = loadUsersStore();
+  const challenge = store.otpChallenges[phone];
+
+  if (!challenge || Date.now() > challenge.expiresAt) {
+    delete store.otpChallenges[phone];
+    saveUsersStore(store);
+    return res.status(400).json({ error: 'OTP missing or expired' });
+  }
+  if (challenge.attemptsRemaining <= 0) {
+    delete store.otpChallenges[phone];
+    saveUsersStore(store);
+    return res.status(429).json({ error: 'Maximum OTP attempts exceeded' });
+  }
+
+  if (hashOtp(phone, String(otp).trim(), challenge.nonce) !== challenge.otpHash) {
+    challenge.attemptsRemaining -= 1;
+    saveUsersStore(store);
+    return res.status(401).json({
+      error: 'Invalid OTP code',
+      attemptsRemaining: challenge.attemptsRemaining
+    });
+  }
+
+  challenge.verified = true;
+  saveUsersStore(store);
+  return res.json({ success: true, message: 'OTP verified cleanly' });
+});
+
+// 2C. Forgot Password Recovery: Update Password in Database
+app.post('/api/v1/auth/forgot-password/reset', (req, res) => {
+  const { phoneNumber, newPassword } = req.body;
+  const phone = normalizeBdPhone(phoneNumber);
+  if (!phone || !newPassword || String(newPassword).length < 6) {
+    return res.status(400).json({ error: 'Valid phone number and new password (min 6 chars) required' });
+  }
+
+  const store = loadUsersStore();
+  const challenge = store.otpChallenges[phone];
+  if (!challenge || !challenge.verified || Date.now() > challenge.expiresAt || !store.accounts[phone]) {
+    return res.status(403).json({ error: 'OTP cross-check verification required before password reset' });
+  }
+
+  store.accounts[phone].passwordHash = hashPassword(newPassword);
+  delete store.otpChallenges[phone];
+  saveUsersStore(store);
+
+  return res.json({ success: true, message: 'Password updated successfully' });
 });
 
 // 3. Doctors List

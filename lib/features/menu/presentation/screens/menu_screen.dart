@@ -835,36 +835,14 @@ class _MenuScreenState extends State<MenuScreen> {
                 foregroundColor: Colors.white,
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               ),
-              icon: const Icon(Icons.phone_android_rounded, size: 18),
+              icon: const Icon(Icons.login_rounded, size: 18),
               label: Text(
-                isBn ? 'মোবাইল নম্বর দিয়ে প্রবেশ করুন' : 'Sign In with Mobile OTP',
+                isBn ? 'লগইন / নতুন অ্যাকাউন্ট তৈরি করুন' : 'Sign In / Create Account',
                 style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold),
               ),
               onPressed: () {
                 Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => const PhoneAuthScreen()),
-                );
-              },
-            ),
-          ),
-          const SizedBox(height: 10),
-          SizedBox(
-            width: double.infinity,
-            height: 44,
-            child: OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(
-                foregroundColor: AppColors.brandCyan,
-                side: const BorderSide(color: AppColors.brandCyan),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-              icon: const Icon(Icons.edit_note_rounded, size: 18),
-              label: Text(
-                isBn ? 'সরাসরি প্রোফাইল তথ্য পূরণ করুন' : 'Fill Profile Directly',
-                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
-              ),
-              onPressed: () {
-                Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => const EditProfileScreen()),
+                  MaterialPageRoute(builder: (_) => const PhoneAuthScreen(allowBack: true)),
                 );
               },
             ),
@@ -1067,6 +1045,10 @@ class _MenuScreenState extends State<MenuScreen> {
             onPressed: () {
               Navigator.of(ctx).pop();
               AuthController.instance.signOut();
+              Navigator.of(context).pushAndRemoveUntil(
+                MaterialPageRoute(builder: (_) => const PhoneAuthScreen()),
+                (route) => false,
+              );
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
                   backgroundColor: AppColors.primaryNavy,

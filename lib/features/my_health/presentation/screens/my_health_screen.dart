@@ -65,6 +65,7 @@ class MyHealthScreen extends StatelessWidget {
                         children: [
                           ProfileAvatarWidget(
                             avatarId: user.avatarId,
+                            customImagePath: user.customImagePath,
                             size: 52,
                             iconSize: 26,
                           ),

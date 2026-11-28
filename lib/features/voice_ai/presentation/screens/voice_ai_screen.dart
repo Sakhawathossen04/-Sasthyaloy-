@@ -14,6 +14,7 @@ import '../../../../core/services/symptom_correction_service.dart';
 import '../../../../core/services/tts_service.dart';
 import '../../../../core/utils/platform_utils.dart';
 import 'package:permission_handler/permission_handler.dart';
+import '../../../auth/domain/controllers/auth_controller.dart';
 import '../../../doctors/presentation/screens/speciality_search_screen.dart';
 import '../../domain/models/symptom_triage_model.dart';
 
@@ -42,6 +43,7 @@ class _VoiceAiScreenState extends State<VoiceAiScreen>
   // Active Chat Session state
   late String _currentSessionId;
   String _currentSessionTitle = '';
+  String _loadedAccountKey = '';
 
   final List<AiChatMessage> _messages = [];
 
@@ -57,8 +59,23 @@ class _VoiceAiScreenState extends State<VoiceAiScreen>
 
     SpeechService.instance.isListeningNotifier.addListener(_onSpeechListeningChanged);
     AppLocaleController.instance.addListener(_onLocaleChanged);
+    AuthController.instance.userNotifier.addListener(_onAuthAccountChanged);
 
     _initializeChatSession();
+  }
+
+  void _onAuthAccountChanged() {
+    final currentKey = AuthController.instance.currentUser.phone;
+    if (currentKey != _loadedAccountKey && mounted) {
+      TtsService.instance.stop();
+      SpeechService.instance.stopListening();
+      setState(() {
+        _messages.clear();
+        _attachedImageFile = null;
+        _attachedImageBytes = null;
+      });
+      _initializeChatSession();
+    }
   }
 
   void _onLocaleChanged() {
@@ -73,14 +90,17 @@ class _VoiceAiScreenState extends State<VoiceAiScreen>
     }
   }
 
-  /// Load most recent session or create a new welcome session
+  /// Load most recent session or create a new welcome session scoped to current user
   void _initializeChatSession() {
+    _loadedAccountKey = AuthController.instance.currentUser.phone;
     final sessions = StorageService.getChatSessions();
     if (sessions.isNotEmpty) {
       final latest = sessions.first;
       _currentSessionId = latest.id;
       _currentSessionTitle = latest.title;
-      _messages.addAll(latest.messages);
+      _messages
+        ..clear()
+        ..addAll(latest.messages);
     } else {
       _startNewChat(preserveSessions: true);
     }
@@ -154,6 +174,7 @@ class _VoiceAiScreenState extends State<VoiceAiScreen>
     WidgetsBinding.instance.removeObserver(this);
     SpeechService.instance.isListeningNotifier.removeListener(_onSpeechListeningChanged);
     AppLocaleController.instance.removeListener(_onLocaleChanged);
+    AuthController.instance.userNotifier.removeListener(_onAuthAccountChanged);
     TtsService.instance.stop();
     SpeechService.instance.stopListening();
     _waveController.dispose();

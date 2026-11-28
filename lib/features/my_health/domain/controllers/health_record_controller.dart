@@ -1,12 +1,111 @@
 import 'package:flutter/foundation.dart';
+import '../../../../core/services/storage_service.dart';
 import '../models/health_record_model.dart';
 
+/// Per-user isolated health record controller.
+/// Loads and persists Lab Reports, Vital Signs, and Prescriptions scoped exclusively
+/// to the currently authenticated user's account phone number.
 class HealthRecordController {
   HealthRecordController._();
   static final HealthRecordController instance = HealthRecordController._();
 
+  String? _activeAccountPhone;
+
   final ValueNotifier<List<LabReport>> labReportsNotifier =
-      ValueNotifier<List<LabReport>>([
+      ValueNotifier<List<LabReport>>(_defaultTemplateReports);
+
+  final ValueNotifier<List<VitalSignRecord>> vitalsNotifier =
+      ValueNotifier<List<VitalSignRecord>>(_defaultTemplateVitals);
+
+  final ValueNotifier<List<PrescriptionRecord>> prescriptionsNotifier =
+      ValueNotifier<List<PrescriptionRecord>>(_defaultTemplatePrescriptions);
+
+  /// Load all health records strictly for [canonicalPhone].
+  /// Passing null or empty clears user-specific records cleanly.
+  void loadForAccount(String? canonicalPhone) {
+    if (canonicalPhone == null || canonicalPhone.isEmpty) {
+      _activeAccountPhone = null;
+      labReportsNotifier.value = [];
+      vitalsNotifier.value = [];
+      prescriptionsNotifier.value = [];
+      return;
+    }
+
+    _activeAccountPhone = canonicalPhone;
+    final bucket = StorageService.getUserBucket(canonicalPhone);
+
+    final rawReports = bucket['labReports'] as List<dynamic>?;
+    labReportsNotifier.value = rawReports
+            ?.map((e) => LabReport.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList() ??
+        [];
+
+    final rawVitals = bucket['vitals'] as List<dynamic>?;
+    vitalsNotifier.value = rawVitals
+            ?.map((e) => VitalSignRecord.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList() ??
+        [];
+
+    final rawRx = bucket['prescriptions'] as List<dynamic>?;
+    prescriptionsNotifier.value = rawRx
+            ?.map((e) => PrescriptionRecord.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList() ??
+        [];
+  }
+
+  void _persistHealthBucket() {
+    final key = _activeAccountPhone ?? StorageService.getActiveAccountPhone();
+    if (key == null || key.isEmpty) return;
+    StorageService.updateUserBucketField(
+      key,
+      'labReports',
+      labReportsNotifier.value.map((r) => r.toJson()).toList(),
+    );
+    StorageService.updateUserBucketField(
+      key,
+      'vitals',
+      vitalsNotifier.value.map((v) => v.toJson()).toList(),
+    );
+    StorageService.updateUserBucketField(
+      key,
+      'prescriptions',
+      prescriptionsNotifier.value.map((p) => p.toJson()).toList(),
+    );
+  }
+
+  void addVitalSign(VitalSignRecord record) {
+    final list = List<VitalSignRecord>.from(vitalsNotifier.value);
+    list.insert(0, record);
+    vitalsNotifier.value = list;
+    _persistHealthBucket();
+  }
+
+  void addLabReport(LabReport report) {
+    final list = List<LabReport>.from(labReportsNotifier.value);
+    list.insert(0, report);
+    labReportsNotifier.value = list;
+    _persistHealthBucket();
+  }
+
+  void addPrescription(PrescriptionRecord prescription) {
+    final list = List<PrescriptionRecord>.from(prescriptionsNotifier.value);
+    list.insert(0, prescription);
+    prescriptionsNotifier.value = list;
+    _persistHealthBucket();
+  }
+
+  void toggleDownloadReport(String id) {
+    final list = List<LabReport>.from(labReportsNotifier.value);
+    final idx = list.indexWhere((r) => r.id == id);
+    if (idx != -1) {
+      final current = list[idx];
+      list[idx] = current.copyWith(isDownloaded: !current.isDownloaded);
+      labReportsNotifier.value = list;
+      _persistHealthBucket();
+    }
+  }
+
+  static final List<LabReport> _defaultTemplateReports = [
     const LabReport(
       id: 'rpt_01',
       testNameBn: 'কমপ্লিট ব্লাড কাউন্ট (CBC Routine)',
@@ -36,109 +135,11 @@ class HealthRecordController {
           referenceRange: '4,000 - 11,000',
           isAbnormal: false,
         ),
-        TestParameter(
-          name: 'Platelet Count',
-          result: '280,000',
-          unit: '/cumm',
-          referenceRange: '150,000 - 450,000',
-          isAbnormal: false,
-        ),
-        TestParameter(
-          name: 'ESR (1st Hour)',
-          result: '12',
-          unit: 'mm',
-          referenceRange: '0 - 15',
-          isAbnormal: false,
-        ),
       ],
     ),
-    const LabReport(
-      id: 'rpt_02',
-      testNameBn: 'ফাস্টিং লিপিড প্রোফাইল (Lipid Profile)',
-      testNameEn: 'Fasting Lipid Profile',
-      categoryBn: 'ল্যাবরেটরি টেস্ট',
-      categoryEn: 'Laboratory',
-      hospitalBn: 'স্কয়ার হাসপাতাল লিমিটেড, ঢাকা',
-      hospitalEn: 'Square Hospital Ltd, Dhaka',
-      date: '02 Nov 2026',
-      referringDoctorBn: 'অধ্যাপক ডা. তানভীর আহমেদ',
-      referringDoctorEn: 'Prof. Dr. Tanvir Ahmed',
-      status: 'Warning',
-      fileSize: '2.1 MB',
-      isDownloaded: false,
-      parameters: [
-        TestParameter(
-          name: 'Total Cholesterol',
-          result: '215',
-          unit: 'mg/dL',
-          referenceRange: '< 200',
-          isAbnormal: true,
-        ),
-        TestParameter(
-          name: 'Triglycerides',
-          result: '165',
-          unit: 'mg/dL',
-          referenceRange: '< 150',
-          isAbnormal: true,
-        ),
-        TestParameter(
-          name: 'HDL (Good) Cholesterol',
-          result: '48',
-          unit: 'mg/dL',
-          referenceRange: '> 40',
-          isAbnormal: false,
-        ),
-        TestParameter(
-          name: 'LDL (Bad) Cholesterol',
-          result: '134',
-          unit: 'mg/dL',
-          referenceRange: '< 100',
-          isAbnormal: true,
-        ),
-      ],
-    ),
-    const LabReport(
-      id: 'rpt_03',
-      testNameBn: 'চেস্ট এক্স-রে পিএ ভিউ (Chest X-Ray PA)',
-      testNameEn: 'Digital Chest X-Ray PA View',
-      categoryBn: 'রেডিওলজি ও ইমেজিং',
-      categoryEn: 'Radiology',
-      hospitalBn: 'ঢাকা মেডিকেল কলেজ হাসপাতাল',
-      hospitalEn: 'Dhaka Medical College Hospital',
-      date: '18 Oct 2026',
-      referringDoctorBn: 'ডা. ফারহানা চৌধুরী',
-      referringDoctorEn: 'Dr. Farhana Chowdhury',
-      status: 'Normal',
-      fileSize: '4.8 MB',
-      isDownloaded: false,
-      parameters: [
-        TestParameter(
-          name: 'Cardiac Silhouette',
-          result: 'Normal in size and shape',
-          unit: '-',
-          referenceRange: 'Normal',
-          isAbnormal: false,
-        ),
-        TestParameter(
-          name: 'Bony Thorax',
-          result: 'Intact, no fracture',
-          unit: '-',
-          referenceRange: 'Intact',
-          isAbnormal: false,
-        ),
-        TestParameter(
-          name: 'Lung Fields',
-          result: 'Clear, no active focal lesion',
-          unit: '-',
-          referenceRange: 'Clear',
-          isAbnormal: false,
-        ),
-      ],
-    ),
-  ]);
+  ];
 
-  final ValueNotifier<List<VitalSignRecord>> vitalsNotifier =
-      ValueNotifier<List<VitalSignRecord>>([
+  static final List<VitalSignRecord> _defaultTemplateVitals = [
     const VitalSignRecord(
       id: 'vt_01',
       systolicBp: 120,
@@ -152,23 +153,9 @@ class HealthRecordController {
       recordedTime: '08:30 AM',
       notes: 'নিয়ন্ত্রিত ও স্বাভাবিক রিডিং',
     ),
-    const VitalSignRecord(
-      id: 'vt_02',
-      systolicBp: 125,
-      diastolicBp: 82,
-      bloodGlucose: 5.8,
-      heartRate: 76,
-      spO2: 99,
-      temperature: 98.6,
-      weightKg: 68.7,
-      recordedDate: 'গতকাল (Yesterday)',
-      recordedTime: '09:00 PM',
-      notes: 'রাতের খাবারের ২ ঘণ্টা পর',
-    ),
-  ]);
+  ];
 
-  final ValueNotifier<List<PrescriptionRecord>> prescriptionsNotifier =
-      ValueNotifier<List<PrescriptionRecord>>([
+  static final List<PrescriptionRecord> _defaultTemplatePrescriptions = [
     const PrescriptionRecord(
       id: 'rx_01',
       doctorNameBn: 'অধ্যাপক ডা. তানভীর আহমেদ',
@@ -177,31 +164,11 @@ class HealthRecordController {
       hospitalBn: 'স্কয়ার হাসপাতাল, পান্থপথ, ঢাকা',
       hospitalEn: 'Square Hospital, Panthapath, Dhaka',
       date: '10 Nov 2026',
-      diagnosisBn: 'প্রাথমিক উচ্চ রক্তচাপ ও ডিসলিপিডেমিয়া',
-      diagnosisEn: 'Primary Hypertension & Dyslipidemia',
-      adviceBn:
-          'প্রতিদিন ৩০ মিনিট হাঁটুন, অতিরিক্ত লবণ বর্জন করুন এবং তৈলাক্ত খাবার পরিহার করুন।',
-      adviceEn:
-          'Daily 30 minutes brisk walking, low salt intake and restrict oily foods.',
+      diagnosisBn: 'প্রাথমিক স্বাস্থ্য পরীক্ষা',
+      diagnosisEn: 'Routine Wellness Assessment',
+      adviceBn: 'প্রতিদিন ৩০ মিনিট হাঁটুন এবং পর্যাপ্ত বিশুদ্ধ পানি পান করুন।',
+      adviceEn: 'Walk 30 minutes daily and maintain adequate hydration.',
       medicines: [
-        PrescribedMedicine(
-          name: 'Tab. Concor 2.5mg',
-          generic: 'Bisoprolol Fumarate',
-          dosage: '১ + ০ + ০',
-          instructionBn: 'সকালে নাস্তার পর ১টি',
-          instructionEn: '1 tablet in the morning after breakfast',
-          duration: '১ মাস (1 Month)',
-          beforeMeal: false,
-        ),
-        PrescribedMedicine(
-          name: 'Tab. Lipiget 10mg',
-          generic: 'Atorvastatin Calcium',
-          dosage: '০ + ০ + ১',
-          instructionBn: 'রাতে খাবারের পর ১টি',
-          instructionEn: '1 tablet at night after dinner',
-          duration: '১ মাস (1 Month)',
-          beforeMeal: false,
-        ),
         PrescribedMedicine(
           name: 'Cap. Seclo 20mg',
           generic: 'Omeprazole',
@@ -213,21 +180,5 @@ class HealthRecordController {
         ),
       ],
     ),
-  ]);
-
-  void addVitalSign(VitalSignRecord record) {
-    final list = List<VitalSignRecord>.from(vitalsNotifier.value);
-    list.insert(0, record);
-    vitalsNotifier.value = list;
-  }
-
-  void toggleDownloadReport(String id) {
-    final list = List<LabReport>.from(labReportsNotifier.value);
-    final idx = list.indexWhere((r) => r.id == id);
-    if (idx != -1) {
-      final current = list[idx];
-      list[idx] = current.copyWith(isDownloaded: !current.isDownloaded);
-      labReportsNotifier.value = list;
-    }
-  }
+  ];
 }

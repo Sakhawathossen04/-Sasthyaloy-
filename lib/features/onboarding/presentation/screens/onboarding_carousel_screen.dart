@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/localization/app_locale_controller.dart';
 import '../../../../core/services/storage_service.dart';
+import '../../../auth/domain/controllers/auth_controller.dart';
+import '../../../auth/presentation/screens/phone_auth_screen.dart';
 import '../../../navigation/presentation/screens/main_shell_screen.dart';
 
 class OnboardingCarouselScreen extends StatefulWidget {
@@ -18,8 +20,11 @@ class _OnboardingCarouselScreenState extends State<OnboardingCarouselScreen> {
   void _finishOnboarding() async {
     await StorageService.setCompletedOnboarding(true);
     if (!mounted) return;
+    final nextScreen = AuthController.instance.isLoggedIn
+        ? const MainShellScreen()
+        : const PhoneAuthScreen(initialIsSignUp: true);
     Navigator.of(context).pushAndRemoveUntil(
-      MaterialPageRoute(builder: (_) => const MainShellScreen()),
+      MaterialPageRoute(builder: (_) => nextScreen),
       (route) => false,
     );
   }

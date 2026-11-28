@@ -1244,7 +1244,7 @@ class _HomeScreenState extends State<HomeScreen> {
   // Quick Sign In Dialog (Simulates Phone OTP login)
   void _showLoginDialog(bool isBn) {
     Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const PhoneAuthScreen()),
+      MaterialPageRoute(builder: (_) => const PhoneAuthScreen(allowBack: true)),
     );
   }
 

@@ -34,19 +34,21 @@ class VitalSignsScreen extends StatelessWidget {
         builder: (context, records, _) {
           final latest = records.isNotEmpty
               ? records.first
-              : const VitalSignRecord(
-                  id: '0',
-                  systolicBp: 120,
-                  diastolicBp: 80,
-                  bloodGlucose: 5.6,
-                  heartRate: 74,
-                  spO2: 98,
-                  temperature: 98.4,
-                  weightKg: 68.5,
-                  recordedDate: 'Today',
-                  recordedTime: '08:30 AM',
-                  notes: 'Normal',
+              : VitalSignRecord(
+                  id: 'empty',
+                  systolicBp: 0,
+                  diastolicBp: 0,
+                  bloodGlucose: 0.0,
+                  heartRate: 0,
+                  spO2: 0,
+                  temperature: 0.0,
+                  weightKg: 0.0,
+                  recordedDate: isBn ? 'কোনো রেকর্ড নেই' : 'No records yet',
+                  recordedTime: '',
+                  notes: isBn ? 'নতুন রেকর্ড যোগ করুন' : 'Log vitals',
                 );
+
+          final hasRecords = records.isNotEmpty;
 
           return SingleChildScrollView(
             padding: const EdgeInsets.all(16.0),
@@ -76,36 +78,36 @@ class VitalSignsScreen extends StatelessWidget {
                     _buildVitalCard(
                       icon: Icons.monitor_heart_outlined,
                       label: isBn ? 'রক্তচাপ (BP)' : 'Blood Pressure',
-                      value: '${latest.systolicBp}/${latest.diastolicBp}',
+                      value: hasRecords ? '${latest.systolicBp}/${latest.diastolicBp}' : '--/--',
                       unit: 'mmHg',
-                      status: isBn ? 'স্বাভাবিক (Normal)' : 'Normal',
+                      status: hasRecords ? (isBn ? 'নথিভুক্ত' : 'Logged') : (isBn ? 'তথ্য নেই' : 'No Data'),
                       color: const Color(0xFF0284C7),
                       isGood: true,
                     ),
                     _buildVitalCard(
                       icon: Icons.bloodtype_outlined,
                       label: isBn ? 'ব্লাড সুগার' : 'Blood Glucose',
-                      value: latest.bloodGlucose.toStringAsFixed(1),
+                      value: hasRecords ? latest.bloodGlucose.toStringAsFixed(1) : '--',
                       unit: 'mmol/L',
-                      status: isBn ? 'নিয়ন্ত্রিত (Controlled)' : 'Controlled',
+                      status: hasRecords ? (isBn ? 'নথিভুক্ত' : 'Logged') : (isBn ? 'তথ্য নেই' : 'No Data'),
                       color: const Color(0xFF059669),
                       isGood: true,
                     ),
                     _buildVitalCard(
                       icon: Icons.favorite_outline_rounded,
                       label: isBn ? 'হার্ট রেট (পালস)' : 'Heart Rate',
-                      value: '${latest.heartRate}',
+                      value: hasRecords ? '${latest.heartRate}' : '--',
                       unit: 'bpm',
-                      status: isBn ? 'স্বাভাবিক (Optimal)' : 'Optimal',
+                      status: hasRecords ? (isBn ? 'নথিভুক্ত' : 'Logged') : (isBn ? 'তথ্য নেই' : 'No Data'),
                       color: const Color(0xFFE11D48),
                       isGood: true,
                     ),
                     _buildVitalCard(
                       icon: Icons.air_rounded,
                       label: isBn ? 'অক্সিজেন SpO2' : 'Blood Oxygen',
-                      value: '${latest.spO2}%',
+                      value: hasRecords ? '${latest.spO2}%' : '--%',
                       unit: 'SpO2',
-                      status: isBn ? 'উন্নত (Healthy)' : 'Healthy',
+                      status: hasRecords ? (isBn ? 'নথিভুক্ত' : 'Logged') : (isBn ? 'তথ্য নেই' : 'No Data'),
                       color: const Color(0xFF7C3AED),
                       isGood: true,
                     ),
